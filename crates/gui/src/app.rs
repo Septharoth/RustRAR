@@ -1630,14 +1630,42 @@ fn tool_button(ui: &mut Ui, icon: ImageSource, label: &str, enabled: bool, text:
     if text { response } else { response.on_hover_text(label) }
 }
 
-/// Segoe UI, where there is one, so the window looks at home.
+/// Segoe UI, where there is one, so the window looks at home. Elsewhere egui's own font stays, and a font of
+/// the desktop fills in the arrows and marks that it lacks.
 fn fonts(ctx: &egui::Context) {
-    let Some(windows) = std::env::var_os("WINDIR") else { return };
-    let Ok(data) = std::fs::read(Path::new(&windows).join("Fonts").join("segoeui.ttf")) else { return };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(data).into());
-    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    let segoe = std::env::var_os("WINDIR").and_then(|w| std::fs::read(Path::new(&w).join("Fonts").join("segoeui.ttf")).ok());
+    if let Some(data) = segoe {
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(data).into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    } else if let Some(data) = marks() {
+        fonts.font_data.insert("marks".into(), data.into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("marks".into());
+    } else {
+        return;
+    }
     ctx.set_fonts(fonts);
+}
+
+/// A font with ◄ ► ▲ ▼ › • ×, chosen by fontconfig.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn marks() -> Option<egui::FontData> {
+    let out = std::process::Command::new("fc-match")
+        .args(["--format=%{file}\n%{index}", "sans-serif:charset=d7 2022 203a 25b2 25ba 25bc 25c4"])
+        .output()
+        .ok()?;
+    let out = String::from_utf8(out.stdout).ok()?;
+    let (file, index) = out.split_once('\n')?;
+    let kind = Path::new(file).extension()?.to_str()?.to_ascii_lowercase();
+    if !["ttf", "otf", "ttc"].contains(&kind.as_str()) {
+        return None;
+    }
+    Some(egui::FontData::from_blob(std::sync::Arc::new(std::fs::read(file).ok()?), index.trim().parse().ok()?))
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn marks() -> Option<egui::FontData> {
+    None
 }
 
 /// Files unpacked for viewing by windows that crashed.
