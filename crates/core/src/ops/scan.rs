@@ -179,6 +179,14 @@ impl Scan<'_> {
                 self.left_out += matches as usize;
                 continue;
             }
+            // It would be stored as an empty folder, since links to folders aren't followed.
+            if is_dir && is_link && !self.options.links {
+                if matches {
+                    let text = format!("{}: a link to a folder is left out. -ol stores it as a link", path.display());
+                    self.host.event(Event::Info(text));
+                }
+                continue;
+            }
             if matches {
                 if !self.add(&path, root) && is_dir {
                     continue;
@@ -332,6 +340,20 @@ mod tests {
 
     fn names(arguments: &[String], options: &ScanOptions) -> Vec<String> {
         scan(arguments, options, &Quiet).unwrap().0.into_iter().map(|f| f.name).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_is_not_stored_as_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real/a.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("alias")).unwrap();
+        let root = format!("{}/", dir.path().display());
+        let options = ScanOptions { recurse: Recurse::Always, paths: StorePaths::WithoutBase, ..Default::default() };
+        assert_eq!(names(&[root.clone()], &options), ["real", "real/a.txt"]);
+        let links = ScanOptions { links: true, ..options };
+        assert_eq!(names(&[root], &links), ["alias", "real", "real/a.txt"]);
     }
 
     #[test]
