@@ -479,3 +479,14 @@ fn searching() {
     let at = big.find("line 59999 ").unwrap() as u64;
     assert_eq!(run(Query { text: "line 59999 ".into(), ..Default::default() }), [("docs/big.txt".to_string(), at)]);
 }
+
+#[cfg(unix)]
+#[test]
+fn wiping_a_link_removes_only_the_link() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.path("real.txt"), "keep me").unwrap();
+    std::os::unix::fs::symlink(s.path("real.txt"), s.path("link.txt")).unwrap();
+    add::wipe(&s.path("link.txt")).unwrap();
+    assert!(s.path("link.txt").symlink_metadata().is_err());
+    assert_eq!(std::fs::read_to_string(s.path("real.txt")).unwrap(), "keep me");
+}

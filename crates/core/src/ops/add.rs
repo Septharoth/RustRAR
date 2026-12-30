@@ -341,8 +341,16 @@ fn remove_originals(files: &[&SourceFile], options: &AddOptions, host: &dyn Host
 /// Overwrites a file with zeros before deleting it.
 pub fn wipe(path: &Path) -> std::io::Result<()> {
     use std::io::Write;
+    // A link is removed, never written through: the zeros would land in the file it points to.
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return std::fs::remove_file(path);
+    }
     platform::clear_read_only(path);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
+    let mut file = open.open(path)?;
     let mut left = file.metadata()?.len();
     let zeros = vec![0u8; 1 << 20];
     while left > 0 {
