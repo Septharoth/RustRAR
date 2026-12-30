@@ -1,0 +1,219 @@
+//! The few things that differ between operating systems.
+
+use std::fs::{File, FileTimes};
+use std::io;
+use std::path::Path;
+use std::time::SystemTime;
+
+pub const READ_ONLY: u32 = 0x1;
+pub const HIDDEN: u32 = 0x2;
+pub const SYSTEM: u32 = 0x4;
+pub const DIRECTORY: u32 = 0x10;
+pub const ARCHIVE: u32 = 0x20;
+/// The attributes worth restoring. The rest describe how the file system stored the file.
+const RESTORABLE: u32 = READ_ONLY | HIDDEN | SYSTEM | ARCHIVE | 0x2000;
+
+/// Restores times, then attributes: a read-only file wouldn't accept new times.
+pub fn set_metadata(
+    path: &Path,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    accessed: Option<SystemTime>,
+    attributes: Option<u32>,
+    mode: Option<u32>,
+) -> io::Result<()> {
+    if modified.is_some() || created.is_some() || accessed.is_some() {
+        let mut times = FileTimes::new();
+        if let Some(t) = modified {
+            times = times.set_modified(t);
+        }
+        if let Some(t) = accessed {
+            times = times.set_accessed(t);
+        }
+        #[cfg(windows)]
+        if let Some(t) = created {
+            use std::os::windows::fs::FileTimesExt;
+            times = times.set_created(t);
+        }
+        open_for_times(path)?.set_times(times)?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = mode;
+        if let Some(a) = attributes {
+            set_attributes(path, a & RESTORABLE)?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = (attributes, created);
+        if let Some(m) = mode.filter(|m| m & 0o777 != 0) {
+            // Never restore setuid, setgid or sticky from an archive.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_for_times(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS so folders open too.
+    std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(path)
+}
+#[cfg(not(windows))]
+fn open_for_times(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+#[cfg(windows)]
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+    let wide = wide(path.as_os_str());
+    // 0x80 (NORMAL) is only valid alone, and 0 means "don't change".
+    let attributes = if attributes == 0 { 0x80 } else { attributes };
+    if unsafe { SetFileAttributesW(wide.as_ptr(), attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn set_attributes(_path: &Path, _attributes: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// Windows attributes and Unix mode of a file.
+pub fn attributes(meta: &std::fs::Metadata) -> (Option<u32>, Option<u32>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (Some(meta.file_attributes()), None)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (None, Some(meta.mode()))
+    }
+}
+
+#[cfg(windows)]
+pub fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.encode_wide().chain([0]).collect()
+}
+
+/// Makes a file writable so it can be replaced.
+pub fn clear_read_only(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+/// The "downloaded from the internet" mark. Passing it on lets SmartScreen and Office
+/// Protected View keep working for files that came out of a downloaded archive.
+pub fn read_web_mark(path: &Path) -> Option<Vec<u8>> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    let data = std::fs::read(name).ok()?;
+    let text = String::from_utf8_lossy(&data);
+    let zone = text.lines().find_map(|l| l.trim().strip_prefix("ZoneId="))?.trim().parse::<u32>().ok()?;
+    // Only the zone: the URLs would tell anyone who gets the file where it came from.
+    (zone >= 3).then(|| format!("[ZoneTransfer]\r\nZoneId={zone}\r\n").into_bytes())
+}
+
+pub fn write_web_mark(path: &Path, mark: &[u8]) {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    let _ = std::fs::write(name, mark);
+}
+
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let existing = path.ancestors().find(|p| p.is_dir())?;
+        let mut free = 0u64;
+        let wide = wide(existing.as_os_str());
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Memory that can be used without swapping.
+pub fn free_memory() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            return status.ullAvailPhys;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(info) = std::fs::read_to_string("/proc/meminfo") {
+        let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"));
+        if let Some(kb) = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok()) {
+            return kb * 1024;
+        }
+    }
+    4 << 30
+}
+
+/// Decodes text in the DOS code page of this system, which is what old archivers wrote.
+pub fn decode_oem(bytes: &[u8]) -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+        if bytes.is_empty() {
+            return String::new();
+        }
+        let mut out = vec![0u16; bytes.len() * 2];
+        let n = unsafe {
+            MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, out.as_mut_ptr(), out.len() as i32)
+        };
+        if n > 0 {
+            return String::from_utf16_lossy(&out[..n as usize]);
+        }
+    }
+    encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
+}
+
+/// Moves a finished file over the old one in a single step.
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    clear_read_only(to);
+    std::fs::rename(from, to)
+}
+
+pub fn symlink(target: &str, link: &Path, dir: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let target = target.replace('/', "\\");
+        if dir {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = dir;
+        std::os::unix::fs::symlink(target, link)
+    }
+}

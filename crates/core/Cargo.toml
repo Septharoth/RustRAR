@@ -1,0 +1,40 @@
+[package]
+name = "rustrar-core"
+description = "Archive engine behind RustRAR: read, create, update, repair"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# RAR is read-only on purpose. Never enable the `write` or `recovery` features:
+# see "Why RustRAR does not create .rar files" in the README.
+rars = { version = "0.13.6", default-features = false, features = ["encryption", "parallel", "cjk-names"] }
+sevenz-rust2 = { version = "0.30", features = ["brotli", "deflate", "lz4", "zstd"] }
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "bzip2", "deflate64", "deflate-flate2-zlib-rs", "lzma", "ppmd", "xz", "zstd", "legacy-zip"] }
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1.2", default-features = false, features = ["zlib-rs"] }
+bzip2 = "0.6"
+zstd = { version = "0.14", features = ["zstdmt"] }
+lz4_flex = "1"
+lzma-rust2 = "0.27"
+lzxd = "0.2"
+delharc = "0.8"
+chrono = "0.4"
+crc32fast = "1.5"
+md-5 = "0.10"
+encoding_rs = "0.8"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+trash = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_Globalization"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
