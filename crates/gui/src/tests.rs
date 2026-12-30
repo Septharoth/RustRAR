@@ -282,6 +282,11 @@ fn other_dialogs() {
     ];
     for (modifiers, k, name) in dialogs {
         key(&mut w, modifiers, k);
+        // Self-extracting archives are made on Windows only, so elsewhere the key opens nothing.
+        if name == "sfx" && !cfg!(windows) {
+            assert!(!w.state().has_dialog(), "{name}");
+            continue;
+        }
         assert!(w.state().has_dialog(), "{name}");
         shot(&mut w, name);
         if name == "settings" {

@@ -203,3 +203,13 @@ fn a_rar_archive_is_never_replaced_whatever_the_format() {
     assert!(!b.run("a -afgz b.log a.txt").status.success());
     assert_eq!(b.read("b.log").as_deref(), Some("beta"));
 }
+
+#[cfg(not(windows))]
+#[test]
+fn self_extracting_archives_are_refused_with_a_reason() {
+    let b = Bench::new();
+    let out = b.run("a -sfx installer a.txt");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Windows only"), "{out:?}");
+    assert!(std::fs::read_dir(b.path("")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with("installer")));
+}

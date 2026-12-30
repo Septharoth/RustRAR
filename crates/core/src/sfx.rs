@@ -93,8 +93,14 @@ impl SfxConfig {
     }
 }
 
+/// Why self-extracting archives can't be made here.
+pub const WINDOWS_ONLY: &str = "New self-extracting archives can be made on Windows only for now";
+
 /// Finds a module next to the program: `rustrar-sfx` with a window, `rustrar-sfx-console` without.
 pub fn module(name: Option<&str>, console: bool) -> Result<std::path::PathBuf> {
+    if !cfg!(windows) {
+        return Err(crate::error::Error::unsupported(WINDOWS_ONLY));
+    }
     let extension = std::env::consts::EXE_SUFFIX;
     let default = if console { "rustrar-sfx-console" } else { "rustrar-sfx" };
     let file = match name {

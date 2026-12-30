@@ -3,11 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rustrar_core::ops::add::{AddOptions, add, from_sfx};
+use rustrar_core::ops::add::{AddOptions, add};
+#[cfg(windows)]
+use rustrar_core::ops::add::from_sfx;
 use rustrar_core::ops::scan::{ScanOptions, StorePaths, scan};
 use rustrar_core::sfx::SfxConfig;
 use rustrar_core::write::Sfx;
-use rustrar_core::{Control, Quiet, Target, read};
+use rustrar_core::{Control, Quiet, Target};
+#[cfg(windows)]
+use rustrar_core::read;
 
 fn make(folder: &Path, target: Target, password: Option<&str>, config: SfxConfig) -> PathBuf {
     let files = folder.join("in");
@@ -34,6 +38,8 @@ fn run(program: &Path, arguments: &[&str]) -> (i32, String) {
     (out.status.code().unwrap(), text)
 }
 
+// Made on Windows only, where the program is `setup.exe` and its folder `setup`.
+#[cfg(windows)]
 #[test]
 fn extracts_itself() {
     for target in [Target::SevenZip, Target::Zip] {

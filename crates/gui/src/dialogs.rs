@@ -390,9 +390,12 @@ impl Add {
             } else {
                 self.p.delete_after = DeleteAfter::No;
             }
-            let can_sfx = matches!(self.p.target, Target::SevenZip | Target::Zip);
+            let can_sfx = cfg!(windows) && matches!(self.p.target, Target::SevenZip | Target::Zip);
             self.sfx &= can_sfx;
-            ui.add_enabled(can_sfx, egui::Checkbox::new(&mut self.sfx, "Create self-extracting archive"));
+            let sfx = ui.add_enabled(can_sfx, egui::Checkbox::new(&mut self.sfx, "Create self-extracting archive"));
+            if !cfg!(windows) {
+                sfx.on_disabled_hover_text(rustrar_core::sfx::WINDOWS_ONLY);
+            }
             ui.add_enabled(self.p.target.supports_solid(), egui::Checkbox::new(&mut self.p.solid, "Create solid archive"));
             let mut recovery = self.p.recovery.is_some();
             ui.checkbox(&mut recovery, "Add recovery data");
