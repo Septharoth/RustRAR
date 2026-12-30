@@ -368,11 +368,17 @@ impl App {
     }
 
     pub fn ask_add(&mut self, files: Vec<PathBuf>, archive: Option<PathBuf>) {
+        if let Some(e) = unreadable(files.iter().chain(&archive)) {
+            return self.fail("Add", &e);
+        }
         let dialog = self.add_dialog(files, archive);
         self.dialogs.push(Box::new(dialog));
     }
 
     pub fn ask_extract(&mut self, archives: Vec<PathBuf>) {
+        if let Some(e) = unreadable(&archives) {
+            return self.fail("Extract", &e);
+        }
         let path = archives.first().cloned().or_else(|| self.browser.archive.as_ref().map(|a| a.path.clone()));
         let Some(path) = path else { return };
         let folder = path.parent().unwrap_or(Path::new("."));
@@ -1628,6 +1634,14 @@ fn tool_button(ui: &mut Ui, icon: ImageSource, label: &str, enabled: bool, text:
         ui.painter().text(pos2(rect.center().x, rect.bottom() - 5.0), egui::Align2::CENTER_BOTTOM, label, font, color);
     }
     if text { response } else { response.on_hover_text(label) }
+}
+
+/// A name that isn't UTF-8 can only be shown changed, so two such names could look alike, or like a real
+/// name that holds the replacement mark. Paths like that are refused before anything is read or written.
+pub fn unreadable<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Option<String> {
+    let path = paths.into_iter().find(|p| p.to_str().is_none())?;
+    // Shown with the odd bytes written out, as `\xFF`, so it can't be taken for a real name with the replacement mark.
+    Some(format!("{path:?}: the name isn't valid UTF-8, so RustRAR can't work with it"))
 }
 
 /// Segoe UI, where there is one, so the window looks at home. Elsewhere egui's own font stays, and a font of

@@ -58,6 +58,11 @@ fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
         }
         _ => {}
     }
+    let paths: Vec<PathBuf> = arguments.iter().skip(1).map(PathBuf::from).collect();
+    if let Some(e) = app::unreadable(paths.iter().chain(arguments.first().map(PathBuf::from).as_ref())) {
+        shell::message("RustRAR", &e);
+        return None;
+    }
     let is_command = matches!(command.as_str(), "add" | "extract" | "test") && arguments.len() > 1;
     if !is_command {
         return Some(Launch::Browse(arguments.into_iter().next().map(PathBuf::from)));

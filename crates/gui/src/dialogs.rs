@@ -292,7 +292,10 @@ impl Add {
                     dialog = dialog.set_directory(folder);
                 }
                 if let Some(chosen) = dialog.save_file() {
-                    self.archive = chosen.display().to_string();
+                    match crate::app::unreadable([&chosen]) {
+                        Some(e) => self.error = Some(e),
+                        None => self.archive = chosen.display().to_string(),
+                    }
                 }
             }
         });
@@ -413,11 +416,16 @@ impl Add {
     fn files_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Files to add ({})", self.files.len()));
+            let mut picked = Vec::new();
             if ui.button("Add files...").clicked() {
-                self.files.extend(rfd::FileDialog::new().pick_files().unwrap_or_default());
+                picked = rfd::FileDialog::new().pick_files().unwrap_or_default();
             }
             if ui.button("Add folders...").clicked() {
-                self.files.extend(rfd::FileDialog::new().pick_folders().unwrap_or_default());
+                picked = rfd::FileDialog::new().pick_folders().unwrap_or_default();
+            }
+            match crate::app::unreadable(&picked) {
+                Some(e) => self.error = Some(e),
+                None => self.files.extend(picked),
             }
         });
         let mut remove = None;
@@ -663,7 +671,10 @@ impl Dialog for Extract {
                 let mut start = PathBuf::from(&self.dest);
                 while !start.is_dir() && start.pop() {}
                 if let Some(d) = rfd::FileDialog::new().set_directory(start).pick_folder() {
-                    self.dest = d.display().to_string();
+                    match crate::app::unreadable([&d]) {
+                        Some(e) => shell::message("Extract", &e),
+                        None => self.dest = d.display().to_string(),
+                    }
                 }
             }
         });

@@ -394,3 +394,46 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
     }
     found
 }
+
+/// Names that aren't UTF-8 can only be shown changed. Two of them must never be taken for each other,
+/// nor for a real name that holds the replacement mark.
+#[cfg(unix)]
+#[test]
+fn names_that_are_not_utf8_are_never_mistaken() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xff.txt"));
+    let two = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xfe.txt"));
+    let real = dir.path().join("a\u{FFFD}.txt");
+    for (path, text) in [(&one, "one"), (&two, "two"), (&real, "real")] {
+        fs::write(path, text).unwrap();
+    }
+    let mut w = window(Launch::Browse(Some(dir.path().to_path_buf())), Theme::Light);
+    // Only the real name is listed, and the window says that two were left out.
+    let names: Vec<String> = w.state().browser.rows.iter().filter(|r| !r.is_up).map(|r| r.name.clone()).collect();
+    assert_eq!(names, ["a\u{FFFD}.txt"]);
+    assert!(w.state().browser.error.as_deref().is_some_and(|e| e.starts_with("2 names")), "{:?}", w.state().browser.error);
+    shot(&mut w, "names-left-out");
+    // Chosen some other way, as from a file manager, they are refused before anything happens.
+    w.state_mut().ask_add(vec![one.clone()], None);
+    w.state_mut().ask_extract(vec![two.clone()]);
+    // Each choice gets its own refusal, one after the other, and nothing else opens.
+    for _ in 0..2 {
+        settle(&mut w);
+        w.get_by_label_contains("isn't valid UTF-8");
+        // Named with its bytes written out, never like the real file.
+        assert!(w.query_by_label_contains("\\xFF.txt").is_some() || w.query_by_label_contains("\\xFE.txt").is_some());
+        shot(&mut w, "names-refused");
+        press(&mut w, "Close");
+    }
+    assert!(w.query_by_label_contains("isn't valid UTF-8").is_none());
+    // And the job itself takes neither of them, nor the real file in their place.
+    let target = dir.path().join("out.zip");
+    let ctx = w.ctx.clone();
+    w.state_mut().start_add(&ctx, target.clone(), vec![one.clone(), two.clone()], AddOptions::default(), ScanOptions::default());
+    settle(&mut w);
+    assert!(!target.exists());
+    for (path, text) in [(&one, "one"), (&two, "two"), (&real, "real")] {
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+}

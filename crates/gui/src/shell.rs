@@ -331,7 +331,7 @@ mod other {
         for base in [format!("/media/{user}"), format!("/run/media/{user}"), "/mnt".into()] {
             let mut found: Vec<_> = std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).collect();
             found.sort();
-            for path in found.into_iter().filter(|p| p.is_dir()) {
+            for path in found.into_iter().filter(|p| p.is_dir() && p.to_str().is_some()) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 rows.push(place(name, &path, "Disk"));
             }

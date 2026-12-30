@@ -75,6 +75,9 @@ impl App {
     }
 
     pub fn open_archive(&mut self, ctx: &egui::Context, path: PathBuf, nested: bool) {
+        if let Some(e) = crate::app::unreadable([&path]) {
+            return self.fail("Open", &e);
+        }
         self.nested = nested;
         let subject = path.clone();
         let work = move |host: &UiHost, _: &Control| {
@@ -215,7 +218,8 @@ impl App {
         let showing = self.release(&path);
         let subject = path.clone();
         self.start(ctx, "Creating archive", &subject, move |host, control| {
-            let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+            let list: Option<Vec<String>> = files.iter().map(|f| f.to_str().map(String::from)).collect();
+            let list = list.ok_or_else(|| Error::other(crate::app::unreadable(&files).unwrap_or_default()))?;
             let (found, _) = scan_with(&list, &scan_options, host, control)?;
             if found.is_empty() {
                 return Err(Error::other("There are no files to add"));
