@@ -79,7 +79,7 @@ impl Method {
     pub fn choices(target: Target) -> &'static [Method] {
         match target {
             Target::Zip => {
-                &[Method::Auto, Method::Deflate, Method::Zstd, Method::Lzma, Method::Bzip2, Method::Ppmd, Method::Xz]
+                &[Method::Auto, Method::Deflate, Method::Zstd, Method::Bzip2, Method::Ppmd, Method::Xz]
             }
             Target::SevenZip => &[
                 Method::Auto, Method::Lzma2, Method::Lzma, Method::Zstd, Method::Ppmd, Method::Bzip2,
@@ -537,8 +537,6 @@ pub(crate) fn pull<T>(
     control: &Control,
     body: impl FnOnce(&Pulled) -> Result<T>,
 ) -> Result<T> {
-    enum Stop {}
-    let _ = std::marker::PhantomData::<Stop>;
     std::thread::scope(|scope| {
         let (tx, rx) = sync_channel(32);
         let worker = scope.spawn(move || {

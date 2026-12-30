@@ -166,11 +166,9 @@ fn entry(zip: &mut ZipArchive<SourceReader>, index: usize) -> Result<Entry> {
             _ => {}
         }
     }
-    let system = file.version_made_by();
     let external = file.external_attributes();
     let unix = matches!(file.system(), zip::System::Unix | zip::System::OsDarwin);
     let mode = (unix && external >> 16 != 0).then_some(external >> 16);
-    let _ = system;
     let symlink = file.is_symlink();
     let method = method_name(file.compression());
     let mut entry = Entry {
@@ -192,7 +190,10 @@ fn entry(zip: &mut ZipArchive<SourceReader>, index: usize) -> Result<Entry> {
         ..Default::default()
     };
     drop(file);
-    if symlink && !entry.encrypted && entry.size.is_some_and(|s| s < 32768) {
+    if symlink && entry.encrypted {
+        // The target is the data, and can only be read with the password.
+        entry.link = Some(Link::Symbolic(String::new()));
+    } else if symlink && entry.size.is_some_and(|s| s < 32768) {
         let mut target = String::new();
         if let Ok(mut f) = zip.by_index(index) {
             if f.read_to_string(&mut target).is_ok() {
@@ -230,7 +231,7 @@ impl ArchiveReader for ZipReader {
         order.sort_unstable();
         for index in order {
             let entry = &self.entries[index];
-            if !sink.begin(index, entry)? || entry.is_dir || entry.link.is_some() {
+            if !sink.begin(index, entry)? || entry.is_dir || entry.link.is_some() && !entry.encrypted {
                 sink.end(index, entry, Ok(()))?;
                 continue;
             }

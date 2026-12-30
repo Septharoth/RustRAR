@@ -6,15 +6,16 @@ use tar::{Builder, EntryType, Header};
 use super::stream::{Finish, Plain, encoder};
 use super::{Item, Job, SourceFile, Tracked, describe, pull};
 use crate::entry::Link;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// Gives exactly `left` bytes, whatever happens to the file meanwhile: the size is already
 /// written, and a different amount would garble everything after it.
-struct Exact<R> {
+struct Exact<'a, R> {
     inner: R,
     left: u64,
+    short: &'a mut bool,
 }
-impl<R: Read> Read for Exact<R> {
+impl<R: Read> Read for Exact<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let want = self.left.min(out.len() as u64) as usize;
         if want == 0 {
@@ -23,6 +24,7 @@ impl<R: Read> Read for Exact<R> {
         let mut n = self.inner.read(&mut out[..want])?;
         if n == 0 {
             out[..want].fill(0);
+            *self.short = true;
             n = want;
         }
         self.left -= n as u64;
@@ -30,7 +32,17 @@ impl<R: Read> Read for Exact<R> {
     }
 }
 
-fn append<W: Write>(tar: &mut Builder<W>, file: &SourceFile, hard: Option<&str>, data: &mut dyn Read) -> Result<()> {
+fn append<W: Write>(tar: &mut Builder<W>, file: &SourceFile, hard: Option<&str>, data: &mut dyn Read) -> Result<bool> {
+    let mut short = false;
+    // TAR itself doesn't say how names are encoded. PAX records are always UTF-8.
+    let target = hard.or(file.link.as_deref());
+    let records: Vec<_> = [("path", Some(file.name.as_str())), ("linkpath", target)]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value.filter(|v| !v.is_ascii())?.as_bytes())))
+        .collect();
+    if !records.is_empty() {
+        tar.append_pax_extensions(records)?;
+    }
     let mut header = Header::new_gnu();
     let default = if file.is_dir { 0o755 } else { 0o644 };
     // Without a mode, the read-only attribute is the closest thing.
@@ -40,7 +52,7 @@ fn append<W: Write>(tar: &mut Builder<W>, file: &SourceFile, hard: Option<&str>,
     header.set_uid(0);
     header.set_gid(0);
     header.set_size(0);
-    if let Some(target) = hard.or(file.link.as_deref()) {
+    if let Some(target) = target {
         header.set_entry_type(if hard.is_some() { EntryType::Link } else { EntryType::Symlink });
         tar.append_link(&mut header, &file.name, target)?;
     } else if file.is_dir {
@@ -49,9 +61,9 @@ fn append<W: Write>(tar: &mut Builder<W>, file: &SourceFile, hard: Option<&str>,
     } else {
         header.set_entry_type(EntryType::Regular);
         header.set_size(file.size);
-        tar.append_data(&mut header, &file.name, Exact { inner: data, left: file.size })?;
+        tar.append_data(&mut header, &file.name, Exact { inner: data, left: file.size, short: &mut short })?;
     }
-    Ok(())
+    Ok(!short)
 }
 
 pub(crate) fn write<W: Write + Send>(out: &mut W, items: Vec<Item>, job: &mut Job) -> Result<()> {
@@ -86,7 +98,12 @@ pub(crate) fn write<W: Write + Send>(out: &mut W, items: Vec<Item>, job: &mut Jo
             append(&mut tar, file, None, &mut io::empty())?;
         } else {
             match file.open() {
-                Ok(data) => append(&mut tar, file, None, &mut Tracked { inner: data, control: job.control })?,
+                Ok(data) => {
+                    if !append(&mut tar, file, None, &mut Tracked { inner: data, control: job.control })? {
+                        job.fail(file, &Error::other("The file became shorter while it was read, so its end is filled with zeros"));
+                        continue;
+                    }
+                }
                 Err(e) => {
                     job.fail(file, &e);
                     continue;

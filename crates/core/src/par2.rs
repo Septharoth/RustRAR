@@ -902,7 +902,7 @@ mod tests {
         std::fs::remove_file(&files[1]).unwrap();
         let mut bad = data[2].clone();
         bad[5000..5100].fill(0);
-        bad[99_000] ^= 1;
+        bad[98_000] ^= 1;
         std::fs::write(&files[2], &bad).unwrap();
         let fixed = repair(&par, None, &control).unwrap();
         assert_eq!(fixed.len(), 2);

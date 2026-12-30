@@ -57,7 +57,11 @@ fn file_options(file: &SourceFile, options: &WriteOptions) -> Result<Options<'st
         out = out.last_modified_time(DateTime::default());
     }
     let attributes = file.attributes.unwrap_or(0) & 0x27 | if file.is_dir { 0x10 } else { 0 };
-    if let Some(mode) = file.mode {
+    let mode = match file.link {
+        Some(_) => Some(0o120000 | file.mode.map_or(0o777, |m| m & 0o777)),
+        None => file.mode,
+    };
+    if let Some(mode) = mode {
         out = out.system(zip::System::Unix).external_attributes(mode << 16 | attributes);
     } else {
         out = out.system(zip::System::Dos).external_attributes(attributes);
