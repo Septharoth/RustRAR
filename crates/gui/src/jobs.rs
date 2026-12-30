@@ -220,7 +220,7 @@ impl App {
         self.start(ctx, "Creating archive", &subject, move |host, control| {
             let list: Option<Vec<String>> = files.iter().map(|f| f.to_str().map(String::from)).collect();
             let list = list.ok_or_else(|| Error::other(crate::app::unreadable(&files).unwrap_or_default()))?;
-            let (found, _) = scan_with(&list, &scan_options, host, control)?;
+            let (found, left_out) = scan_with(&list, &scan_options, host, control)?;
             if found.is_empty() {
                 return Err(Error::other("There are no files to add"));
             }
@@ -232,6 +232,11 @@ impl App {
                 "The archive is up to date".to_string()
             } else {
                 format!("{} added, {}{volumes}", done.added, crate::browser::size_text(done.size))
+            };
+            // Said in the message too, not only in the list below it.
+            let message = match left_out {
+                0 => message,
+                n => format!("{message}; {n} couldn't be added"),
             };
             Ok(Outcome {
                 message,
@@ -363,9 +368,10 @@ impl App {
                     ops::convert::convert(path, &to, password.as_deref(), &options, false, host, control)
                 });
                 match result {
-                    Ok(_) => {
+                    Ok((_, lost)) => {
                         done += 1;
-                        if remove {
+                        // The original goes only when nothing of it was left behind.
+                        if remove && lost == 0 {
                             for volume in read::volumes(path) {
                                 if let Err(e) = trash::delete(&volume) {
                                     problems.push(format!("{}: {e}", volume.display()));

@@ -248,3 +248,38 @@ fn names_cant_drive_the_terminal_from_any_message() {
     assert!(stderr.contains("odd?[2Jname.txt"), "{stderr}");
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
+
+/// A plain TAR with the given names, each file holding its own name, as other programs write it.
+fn tar_with(names: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", name.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar\000");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend(h);
+        out.extend(*name);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend([0u8; 1024]);
+    out
+}
+
+/// Names in an old encoding, from a TAR made elsewhere: converting keeps every file.
+#[cfg(unix)]
+#[test]
+fn converting_keeps_names_that_are_not_utf8() {
+    let b = Bench::new();
+    std::fs::write(b.path("odd.tar"), tar_with(&[b"caf\xe9.txt", b"plain.txt", b"ordner_\xfc/brief.txt"])).unwrap();
+    b.ok("convert odd.tar odd.zip", 0);
+    let names = b.names("odd.zip");
+    assert_eq!(names.iter().filter(|n| n.ends_with(".txt")).count(), 3, "{names:?}");
+}

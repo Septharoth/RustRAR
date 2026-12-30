@@ -437,3 +437,45 @@ fn names_that_are_not_utf8_are_never_mistaken() {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     }
 }
+
+/// A plain TAR with the given names, each file holding its own name, as other programs write it.
+fn tar_with(names: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", name.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar\000");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend(h);
+        out.extend(*name);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend([0u8; 1024]);
+    out
+}
+
+/// Converting in the window with "delete the original": every file of a TAR with names in an old encoding is in the new archive,
+/// and only then is the old one removed.
+#[cfg(unix)]
+#[test]
+fn converting_in_the_window_keeps_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("odd.tar");
+    fs::write(&path, tar_with(&[b"caf\xe9.txt", b"plain.txt", b"ordner_\xfc/brief.txt"])).unwrap();
+    let mut w = window(Launch::Browse(Some(dir.path().to_path_buf())), Theme::Light);
+    let ctx = w.ctx.clone();
+    w.state_mut().start_convert(&ctx, vec![path.clone()], rustrar_core::format::Target::Zip, 5, true);
+    settle(&mut w);
+    let zip = dir.path().join("odd.zip");
+    let archive = read::open(&zip, None, &Quiet).unwrap();
+    let files = archive.entries().iter().filter(|e| !e.is_dir).count();
+    assert_eq!(files, 3, "{:?}", archive.entries().iter().map(|e| &e.path).collect::<Vec<_>>());
+}
