@@ -67,7 +67,8 @@ pub struct ExtractOptions {
     /// Clear the Archive attribute.
     pub clear_archive: bool,
     pub links: bool,
-    /// Allow links that point outside the destination.
+    /// Allow links that point outside the destination. Nothing is written below or through a
+    /// link even then.
     pub unsafe_links: bool,
     /// Pass the "downloaded from the internet" mark on to the files.
     pub web_mark: bool,
@@ -1144,6 +1145,29 @@ mod tests {
             let p = place();
             let done = stays_put(&p, &[("m", link(".")), ("m", Folder), ("m/y", Plain), ("m/z", link("../../x"))]);
             assert!(!done.errors.is_empty());
+        }
+
+        #[test]
+        fn links_allowed_elsewhere_are_still_never_written_through() {
+            let p = place();
+            symlink("../../c", p.dest.join("old")).unwrap();
+            symlink("../../gone", p.dest.join("dangling")).unwrap();
+            let options = ExtractOptions { overwrite: Overwrite::Always, unsafe_links: true, ..Default::default() };
+            let before = outside(&p);
+            let items = [
+                ("d", link("..")),
+                ("d/s", link("x")),
+                ("old/a", Plain),
+                ("old/h", hard("f")),
+                ("dangling", Plain),
+                ("f", Plain),
+            ];
+            let done = unpack_with(&p, &items, &options, &crate::control::Quiet);
+            assert_eq!(before, outside(&p), "something outside the target changed");
+            for name in ["d/s", "old/a", "old/h"] {
+                refused(&done, name);
+            }
+            assert!(p.dest.join("d").symlink_metadata().unwrap().file_type().is_symlink(), "the link itself is allowed");
         }
 
         #[test]
