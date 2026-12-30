@@ -45,7 +45,9 @@ method, when time matters more.
 
 ## Install
 
-There are no downloads yet. [Build it](#build) with one command, which also makes the setup program and a portable ZIP.
+Download the setup program or the portable ZIP from the [releases](https://github.com/Septharoth/RustRAR/releases), for
+64-bit Windows, or [build them](#build) with one command. The programs are not signed, so Windows may warn that it doesn't
+know the publisher.
 
 Setup installs for your account and needs no administrator. Afterwards choose which kinds of files RustRAR should open,
 and whether it should be in Explorer's menu. In the portable version, put an empty file named `RustRAR.json` next to the
