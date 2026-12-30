@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Add to archive...
+Comment=Pack the selected files into an archive
+Exec="@BIN@/rustrar-gui" add %F
+Icon-Name=rustrar
+Selection=notnone
+Extensions=any;
+Quote=double

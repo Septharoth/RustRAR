@@ -1,0 +1,3 @@
+#!/bin/sh
+# Nautilus runs this from the folder it shows, with the selected files as arguments.
+exec "@BIN@/rustrar-gui" add "$@"
