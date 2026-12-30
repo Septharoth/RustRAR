@@ -113,7 +113,8 @@ fn main() {
                 return;
             }
         }
-        shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, rustrar.exe, still works."));
+        let cli = if cfg!(windows) { "rustrar.exe" } else { "rustrar" };
+        shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, {cli}, still works."));
         std::process::exit(1);
     }
 }
