@@ -213,3 +213,19 @@ fn self_extracting_archives_are_refused_with_a_reason() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Windows only"), "{out:?}");
     assert!(std::fs::read_dir(b.path("")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with("installer")));
 }
+
+#[cfg(unix)]
+#[test]
+fn arguments_that_are_not_utf8_are_refused_plainly() {
+    use std::os::unix::ffi::OsStrExt;
+    let b = Bench::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_rustrar"))
+        .args([std::ffi::OsStr::new("a"), std::ffi::OsStr::new("x.zip"), std::ffi::OsStr::from_bytes(b"bad\xff")])
+        .current_dir(b.path(""))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("UTF-8"));
+    assert!(!b.path("x.zip").exists());
+}

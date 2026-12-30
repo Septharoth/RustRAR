@@ -231,6 +231,13 @@ impl Scan<'_> {
         if file.name.is_empty() {
             return true;
         }
+        // Such a name could only be stored changed, and two could become one, so it isn't stored.
+        if path.to_str().is_none() && file.name.contains(char::REPLACEMENT_CHARACTER) {
+            self.errors += 1;
+            let e = Error::other("The name isn't valid UTF-8, so it can't be stored as it is");
+            self.host.event(Event::File { verb: "Adding", name: &file.name, result: Err(&e) });
+            return false;
+        }
         let selected = self.allowed(path, root, file.is_dir, file.size, file.modified);
         let attributes = file.attributes.unwrap_or(0);
         let attributes_fit = attributes & options.exclude_attributes == 0

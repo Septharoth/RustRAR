@@ -490,3 +490,35 @@ fn wiping_a_link_removes_only_the_link() {
     assert!(s.path("link.txt").symlink_metadata().is_err());
     assert_eq!(std::fs::read_to_string(s.path("real.txt")).unwrap(), "keep me");
 }
+
+#[cfg(unix)]
+#[test]
+fn names_that_are_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let s = setup(&Tree::new());
+    // A TAR made elsewhere keeps such names as bytes; they come out the same.
+    let names: [&[u8]; 3] = [b"caf\xe9.txt", b"caf\xe8.txt", b"dir\xff/inner.txt"];
+    let path = s.path("odd.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    for name in names {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(name.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, OsStr::from_bytes(name), name).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let out = s.path("out");
+    let mut archive = read::open(&path, None, &Quiet).unwrap();
+    let done = unpack(&mut archive, &out, &Quiet).unwrap();
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    for name in names {
+        assert_eq!(std::fs::read(out.join(OsStr::from_bytes(name))).unwrap(), name);
+    }
+    // Adding one is refused rather than stored under a changed name.
+    std::fs::write(s.src.join(OsStr::from_bytes(b"bad\xff.txt")), "x").unwrap();
+    std::fs::write(s.src.join("good.txt"), "y").unwrap();
+    let files = files_in(&s.src);
+    assert!(files.iter().all(|f| !f.name.contains(char::REPLACEMENT_CHARACTER)), "{files:?}");
+    assert!(files.iter().any(|f| f.name == "good.txt"));
+}

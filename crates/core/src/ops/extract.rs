@@ -301,6 +301,10 @@ impl Shared<'_> {
 
     /// Where an entry goes, before checking what is already there.
     fn target(&self, entry: &Entry) -> Option<PathBuf> {
+        #[cfg(unix)]
+        if let Some(raw) = &entry.raw_path {
+            return self.raw_target(entry, raw);
+        }
         let mut path = entry.path.as_str();
         let prefix = self.options.strip_prefix.trim_matches('/');
         if !prefix.is_empty() {
@@ -324,6 +328,34 @@ impl Shared<'_> {
             NameCase::Upper => path.to_uppercase(),
         };
         Some(self.dest.join(names::safe_relative(&path)?))
+    }
+
+    /// The same for a name that isn't UTF-8, keeping its bytes.
+    #[cfg(unix)]
+    fn raw_target(&self, entry: &Entry, raw: &[u8]) -> Option<PathBuf> {
+        let mut path = raw;
+        let prefix = self.options.strip_prefix.trim_matches('/').as_bytes();
+        if !prefix.is_empty() {
+            let same = path.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+            if same && path.len() == prefix.len() && entry.is_dir {
+                return None;
+            }
+            if same && path.get(prefix.len()) == Some(&b'/') {
+                path = &path[prefix.len() + 1..];
+            }
+        }
+        if self.options.paths == Paths::None {
+            if entry.is_dir {
+                return None;
+            }
+            path = path.rsplit(|&b| b == b'/' || b == b'\\').next().unwrap_or(path);
+        }
+        let path = match self.options.case {
+            NameCase::Keep => path.to_vec(),
+            NameCase::Lower => path.to_ascii_lowercase(),
+            NameCase::Upper => path.to_ascii_uppercase(),
+        };
+        Some(self.dest.join(names::safe_relative_bytes(&path)?))
     }
 
     /// Decides what to do about an existing file. `None` to skip the entry.

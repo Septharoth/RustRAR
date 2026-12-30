@@ -71,7 +71,12 @@ Default switches can be set in the RUSTRAR environment variable.
 ";
 
 fn main() {
-    let arguments: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(bad) = arguments.iter().find(|a| a.to_str().is_none()) {
+        eprintln!("{}: names that aren't valid UTF-8 can't be used on the command line yet", bad.to_string_lossy());
+        std::process::exit(7);
+    }
+    let arguments: Vec<String> = arguments.into_iter().filter_map(|a| a.into_string().ok()).collect();
     let defaults = std::env::var("RUSTRAR").ok();
     let args = match Args::parse(&arguments, defaults.as_deref()) {
         Ok(a) => a,
