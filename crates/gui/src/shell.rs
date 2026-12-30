@@ -354,19 +354,31 @@ pub const EXTENSIONS: [&str; 22] = [
     "lzh", "lha", "iso", "zipx", "uue",
 ];
 
+/// Runs a test against a registry key of its own instead of the user's settings.
+#[cfg(all(test, windows))]
+pub fn with_test_registry(test: impl FnOnce() + std::panic::UnwindSafe) {
+    use windows_sys::Win32::System::Registry::*;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let name: Vec<u16> = format!("Software\\RustRAR-test-{}\0", std::process::id()).encode_utf16().collect();
+    // SAFETY: the key is created before use, and the redirection ends before it is deleted.
+    unsafe {
+        let mut key = std::ptr::null_mut();
+        assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, name.as_ptr(), &mut key), 0);
+        assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, key), 0);
+        let result = std::panic::catch_unwind(test);
+        RegOverridePredefKey(HKEY_CURRENT_USER, std::ptr::null_mut());
+        RegCloseKey(key);
+        RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr());
+        result.unwrap();
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
-    /// Runs against a key of its own instead of the user's settings.
     #[test]
     fn registration_can_be_undone() {
-        use windows_sys::Win32::System::Registry::*;
-        let name: Vec<u16> = format!("Software\\RustRAR-test-{}\0", std::process::id()).encode_utf16().collect();
-        // SAFETY: the key is created before use, and the redirection ends before it is deleted.
-        unsafe {
-            let mut key = std::ptr::null_mut();
-            assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, name.as_ptr(), &mut key), 0);
-            assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, key), 0);
-            let result = std::panic::catch_unwind(|| {
+        super::with_test_registry(|| {
                 assert!(!super::is_associated("zip") && !super::has_context_menu());
                 assert!(super::set_value(r"Software\Classes\.zip", "", "Other.Program"));
                 assert!(super::associate("zip", true) && super::associate("zip", true) && super::associate("7z", true));
@@ -378,12 +390,7 @@ mod tests {
                 assert_eq!(super::get_value(r"Software\Classes\.zip", "").as_deref(), Some("Other.Program"));
                 assert_eq!(super::get_value(r"Software\Classes\.7z", ""), None);
                 assert!(!super::has_context_menu());
-            });
-            RegOverridePredefKey(HKEY_CURRENT_USER, std::ptr::null_mut());
-            RegCloseKey(key);
-            RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr());
-            result.unwrap();
-        }
+        });
     }
     #[test]
     fn passwords_survive_encryption() {

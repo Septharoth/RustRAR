@@ -145,6 +145,9 @@ fn several_archives_and_searching() {
     let found = b.ok("ic=gamma *.*", 0);
     assert!(found.contains("c.txt") && !found.contains("a.txt"), "{found}");
     b.ok("i=nothing *.*", 10);
+    // Any archive counts if the mask says so, whatever its extension.
+    std::fs::copy(b.path("one.zip"), b.path("one.bin")).unwrap();
+    assert!(b.ok("t *.bin", 0).contains("a.txt"));
     b.ok("c -zb.log one.zip", 0);
     assert_eq!(b.ok("cw one.zip", 0).trim(), "beta");
 }

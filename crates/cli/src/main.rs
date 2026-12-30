@@ -355,6 +355,8 @@ fn archives(args: &Args, console: &Arc<Console>) -> Result<Vec<PathBuf>> {
         Recurse::Wildcards => mask::has_wildcard(&name),
         _ => false,
     };
+    // `*` means the archives among the files, but `*.exe` means just that.
+    let named = name.rsplit_once('.').is_some_and(|(_, e)| !mask::has_wildcard(e));
     let mut found = Vec::new();
     let mut folders = vec![folder.unwrap_or_default()];
     while let Some(folder) = folders.pop() {
@@ -366,7 +368,7 @@ fn archives(args: &Args, console: &Arc<Console>) -> Result<Vec<PathBuf>> {
                 folders.push(path);
             } else if !is_dir
                 && mask::matches(&name, &entry.file_name().to_string_lossy())
-                && rustrar_core::format::looks_like_archive(&path)
+                && (named || rustrar_core::format::looks_like_archive(&path))
             {
                 found.push(path);
             }

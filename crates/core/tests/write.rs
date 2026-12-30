@@ -313,9 +313,25 @@ fn converting_rar() {
             let path = s.path(&format!("{from}.{}", target.extension()));
             let options = AddOptions { write: to(target), ..Default::default() };
             convert(&fixture(from), &path, password, &options, false, &Quiet, &Control::new()).unwrap();
-            same(&unpack_path(&path, None), &expected(), from);
+            // An encrypted archive stays one, where the format allows it.
+            let password = password.filter(|_| target.supports_encryption());
+            same(&unpack_path(&path, password), &expected(), from);
+            if password.is_some() {
+                let zip = target == Target::Zip;
+                let opened = read::open(&path, None, &Quiet);
+                assert!(if zip { opened.unwrap().entries().iter().any(|e| e.encrypted) } else { opened.is_err() });
+            }
         }
     }
+    // Also when the password is only typed in on the way, and there is a warning otherwise.
+    let path = s.path("asked.7z");
+    let options = AddOptions { write: to(Target::SevenZip), ..Default::default() };
+    let host = common::Script { passwords: std::sync::Mutex::new(vec!["secret"]), overwrite: None, log: Default::default() };
+    convert(&fixture("rar5-p.rar"), &path, None, &options, false, &host, &Control::new()).unwrap();
+    assert!(read::open(&path, None, &Quiet).unwrap().entries().iter().any(|e| e.encrypted));
+    let options = AddOptions { write: to(Target::Tar), ..Default::default() };
+    convert(&fixture("rar5-p.rar"), &s.path("a.tar"), Some("secret"), &options, false, &host, &Control::new()).unwrap();
+    assert!(host.log.lock().unwrap().iter().any(|l| l.contains("NOT encrypted")));
 }
 
 #[test]

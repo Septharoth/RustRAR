@@ -42,7 +42,7 @@ foreach ($p in ($seen.Keys | ForEach-Object { $packages[$_] } | Where-Object { $
 $rustrar = "$PWD\target\stage\RustRAR\rustrar.exe"
 $zip = "$PWD\dist\RustRAR-$version-portable-x64.zip"; $setup = "$PWD\dist\RustRAR-$version-setup-x64.exe"
 foreach ($f in $zip, $setup) { if (Test-Path $f) { Remove-Item $f -Confirm:$false } }
-& $rustrar a -r -m5 -t -inul $zip target\stage\RustRAR; if ($LASTEXITCODE) { throw 'zip failed' }
+& $rustrar a -r -ep1 -m5 -t -inul $zip target\stage\RustRAR; if ($LASTEXITCODE) { throw 'zip failed' }
 $seven = "$PWD\dist\RustRAR-$version-setup-x64.7z"
 if (Test-Path $seven) { Remove-Item $seven -Confirm:$false }
 & $rustrar a -r -ep1 -m5 -t -inul $seven target\stage\RustRAR\*; if ($LASTEXITCODE) { throw '7z failed' }

@@ -349,7 +349,11 @@ impl App {
                 // Opened first, as this may ask for the password.
                 let result = read::open(path, None, host).and_then(|a| {
                     let password = a.password.clone();
-                    if a.entries().iter().any(|e| e.encrypted) && target.supports_encryption() {
+                    if a.entries().iter().any(|e| e.encrypted) {
+                        if !target.supports_encryption() {
+                            let why = format!("It is encrypted, and {} archives can't be. Choose 7Z or ZIP", target.label());
+                            return Err(Error::unsupported(why));
+                        }
                         options.write.password.clone_from(&password);
                     }
                     ops::convert::convert(path, &to, password.as_deref(), &options, false, host, control)

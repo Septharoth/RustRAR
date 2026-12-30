@@ -128,6 +128,20 @@ mod tests {
     }
 
     #[test]
+    fn the_list_of_programs() {
+        shell::with_test_registry(|| {
+            assert!(register(Path::new(r"C:\Some where\rustrar-gui.exe")));
+            assert!(shell::associate("7z", true) && shell::set_context_menu(true));
+            let get = |name| shell::get_value(ENTRY, name);
+            assert_eq!(get("UninstallString").as_deref(), Some(r#""C:\Some where\rustrar-gui.exe" --uninstall"#));
+            assert_eq!(get("InstallLocation").as_deref(), Some(r"C:\Some where"));
+            unregister();
+            assert_eq!(get("DisplayName"), None);
+            assert!(!shell::is_associated("7z") && !shell::has_context_menu());
+        });
+    }
+
+    #[test]
     fn shortcuts() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("a.lnk");

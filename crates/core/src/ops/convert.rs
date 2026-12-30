@@ -69,6 +69,18 @@ pub fn convert(
     if options.write.target.supports_comment() && options.write.comment.is_none() {
         options.write.comment = archive.info().comment.clone();
     }
+    // What was secret stays secret, also if the password was only typed in on the way.
+    let names = archive.info().encrypted_names;
+    if names || archive.entries().iter().any(|e| e.encrypted) {
+        let target = options.write.target;
+        if !target.supports_encryption() {
+            let text = format!("The new archive is NOT encrypted, as {} archives can't be", target.label());
+            host.event(Event::Warning(text));
+        } else if options.write.password.is_none() {
+            options.write.password.clone_from(&archive.password);
+            options.write.encrypt_names = names && target.supports_header_encryption();
+        }
+    }
     drop(archive);
     let scan_options = ScanOptions {
         recurse: Recurse::Always,
