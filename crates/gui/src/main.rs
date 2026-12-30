@@ -103,10 +103,18 @@ fn main() {
         centered: true,
         ..Default::default()
     };
-    let result = eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
+    let run = || eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
+    #[cfg(windows)]
+    let (result, stopped) = (run().map_err(|e| e.to_string()), false);
+    // Elsewhere a missing system library makes the window library stop instead of returning an error.
+    #[cfg(not(windows))]
+    let (result, stopped) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => (result.map_err(|e| e.to_string()), false),
+        Err(stop) => (Err(stopped_because(&*stop)), true),
+    };
     if let Err(e) = result {
         // A process can open its first window only once, so another one has to try.
-        if !fallback {
+        if !fallback && !stopped {
             let program = std::env::current_exe().unwrap_or_default();
             let again = std::process::Command::new(program).args(std::env::args_os().skip(1)).env(FALLBACK, "1").spawn();
             if again.is_ok() {
@@ -116,5 +124,30 @@ fn main() {
         let cli = if cfg!(windows) { "rustrar.exe" } else { "rustrar" };
         shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, {cli}, still works."));
         std::process::exit(1);
+    }
+}
+
+/// Why the window library stopped, with the package to install when a system library is missing.
+#[cfg(not(windows))]
+fn stopped_because(stop: &(dyn std::any::Any + Send)) -> String {
+    let why = stop.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| stop.downcast_ref::<String>().cloned());
+    let why = why.unwrap_or_else(|| "it stopped unexpectedly".into());
+    if why.contains("libxkbcommon-x11") {
+        format!("{why}\n\nInstall the package libxkbcommon-x11-0 (Debian, Ubuntu, Mint) or libxkbcommon-x11 (Fedora, Arch).")
+    } else {
+        why
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod stops {
+    #[test]
+    fn a_missing_library_is_named_with_its_package() {
+        let stop = std::panic::catch_unwind(|| panic!("Library libxkbcommon-x11.so could not be loaded.")).unwrap_err();
+        let text = super::stopped_because(&*stop);
+        assert!(text.starts_with("Library libxkbcommon-x11.so could not be loaded."), "{text}");
+        assert!(text.contains("libxkbcommon-x11-0"), "{text}");
+        let stop = std::panic::catch_unwind(|| panic!("{}", 7)).unwrap_err();
+        assert_eq!(super::stopped_because(&*stop), "7");
     }
 }
