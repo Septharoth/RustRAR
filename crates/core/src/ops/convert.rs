@@ -14,7 +14,12 @@ pub struct TempFolder(PathBuf);
 impl TempFolder {
     pub fn new(parent: &Path) -> Result<Self> {
         let path = parent.join(format!("rustrar-{:016x}.tmp", rand::random::<u64>()));
-        std::fs::create_dir_all(&path).at(&path)?;
+        std::fs::create_dir_all(parent).at(parent)?;
+        let mut folder = std::fs::DirBuilder::new();
+        // What is unpacked here, maybe from an encrypted archive, is nobody else's business.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(&path).at(&path)?;
         Ok(TempFolder(path))
     }
     pub fn path(&self) -> &Path {
@@ -23,7 +28,29 @@ impl TempFolder {
 }
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if std::fs::remove_dir_all(&self.0).is_err() {
+            // Folders unpacked read-only can't be emptied until they are writable again.
+            allow_changes(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Makes a folder and the folders in it writable for their owner, without following links.
+fn allow_changes(folder: &Path) {
+    let Ok(meta) = folder.symlink_metadata() else { return };
+    if !meta.is_dir() {
+        return;
+    }
+    crate::platform::clear_read_only(folder);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode | 0o700));
+    }
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        allow_changes(&entry.path());
     }
 }
 
