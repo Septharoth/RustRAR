@@ -260,7 +260,12 @@ impl SplitFile {
             Some(_) => volume_path(&self.base, self.files.len()),
             None => self.base.clone(),
         };
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+        let mut open = OpenOptions::new();
+        open.read(true).write(true).create(true).truncate(true);
+        // Private while it is written; it gets its rights once it is complete.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let file = open.open(&path)?;
         self.files.push((path, file));
         Ok(())
     }

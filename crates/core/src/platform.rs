@@ -60,7 +60,7 @@ pub fn set_metadata(
 /// The rights new files don't get, read once. Asking the system for it would change it for a
 /// moment, which other threads could notice.
 #[cfg(unix)]
-fn umask() -> u32 {
+pub(crate) fn umask() -> u32 {
     static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *UMASK.get_or_init(|| {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

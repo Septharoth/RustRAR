@@ -593,3 +593,29 @@ fn a_false_size_leaves_nothing_behind() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn changing_an_archive_keeps_its_rights_and_its_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup(&expected());
+    let path = s.create("private.zip", to(Target::Zip));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = s.path("link.zip");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let archive = read::open(&link, None, &Quiet).unwrap();
+    add::rename(archive, &[("hello.txt".into(), "bye.txt".into())], &to(Target::Zip), &Quiet, &Control::new()).unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "the link was replaced by a file");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(unpack_path(&path, None).contains_key("bye.txt"));
+    // Also when the new version is written elsewhere first, possibly on another disk.
+    let work = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let options = AddOptions { write: WriteOptions { work_dir: Some(work.path().into()), ..to(Target::Zip) }, ..Default::default() };
+    std::fs::write(s.src.join("more.txt"), "more").unwrap();
+    add(&path, files_in(&s.src), &options, &Quiet, &Control::new()).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    // A new archive gets the usual rights, as any new file.
+    let fresh = s.create("fresh.zip", to(Target::Zip));
+    let usual = std::fs::metadata(s.src.join("more.txt")).unwrap().permissions().mode() & 0o777;
+    assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, usual);
+}
