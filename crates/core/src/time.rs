@@ -49,7 +49,8 @@ pub fn from_local(naive: NaiveDateTime) -> Option<SystemTime> {
     local
         .earliest()
         .or_else(|| Local.from_local_datetime(&(naive + chrono::Duration::hours(1))).earliest())
-        .map(SystemTime::from)
+        // Not `SystemTime::from`, which panics before 1601 on Windows.
+        .and_then(|t| from_unix(t.timestamp(), t.timestamp_subsec_nanos()))
 }
 
 pub fn local(time: SystemTime) -> DateTime<Local> {
@@ -72,7 +73,7 @@ pub fn parse_date(text: &str) -> Option<SystemTime> {
         Some(s) => s.parse().ok(),
         None => Some(default),
     };
-    let day = NaiveDate::from_ymd_opt(num(0..4, 0)? as i32, num(4..6, 1)?, num(6..8, 1)?)?;
+    let day = NaiveDate::from_ymd_opt(num(0..4, 0).filter(|y| *y >= 1601)? as i32, num(4..6, 1)?, num(6..8, 1)?)?;
     from_local(day.and_hms_opt(num(8..10, 0)?, num(10..12, 0)?, num(12..14, 0)?)?)
 }
 
@@ -92,7 +93,7 @@ pub fn parse_age(text: &str) -> Option<Duration> {
             's' => 1,
             _ => return None,
         };
-        seconds += number.parse::<u64>().ok()? * unit;
+        seconds = number.parse::<u64>().ok()?.checked_mul(unit)?.checked_add(seconds)?;
         number.clear();
     }
     number.is_empty().then(|| Duration::from_secs(seconds))
@@ -111,6 +112,9 @@ mod tests {
     fn dates_and_ages() {
         assert_eq!(local(parse_date("20240229").unwrap()).format("%F %T").to_string(), "2024-02-29 00:00:00");
         assert_eq!(parse_date("20241301"), None);
+        assert_eq!(parse_date("x"), None);
+        assert_eq!(parse_age("99999999999999999999d"), None);
+        assert_eq!(parse_age("999999999999999999d"), None);
         assert_eq!(parse_age("1d2h"), Some(Duration::from_secs(93600)));
         assert_eq!(parse_age("5"), None);
     }

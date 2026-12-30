@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use rustrar_core::control::{Control, Event, Host, OverwriteAnswer, OverwriteQuery, PasswordQuery};
 use rustrar_core::ops::extract::{ExtractOptions, Extracted, Overwrite, extract};
-use rustrar_core::ops::scan::{ScanOptions, StorePaths, scan};
+use rustrar_core::ops::scan::{Recurse, ScanOptions, StorePaths, scan};
 use rustrar_core::read::{self, Archive};
 use rustrar_core::write::SourceFile;
 use rustrar_core::{Error, Quiet, Result};
@@ -86,7 +86,7 @@ pub fn unpack_path(path: &Path, password: Option<&str>) -> Tree {
 }
 
 pub fn files_in(root: &Path) -> Vec<SourceFile> {
-    let options = ScanOptions { paths: StorePaths::WithoutBase, links: true, ..Default::default() };
+    let options = ScanOptions { recurse: Recurse::Always, paths: StorePaths::WithoutBase, links: true, ..Default::default() };
     scan(&[format!("{}/", root.display())], &options, &Quiet).unwrap().0
 }
 

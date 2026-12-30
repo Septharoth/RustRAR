@@ -69,17 +69,34 @@ pub fn selects(mask: &str, path: &str, recurse: bool) -> bool {
     if mask_dir.is_empty() {
         return true;
     }
-    let same = matches(mask_dir, dir);
+    // "*/name" is for names inside some folder.
+    let same = !dir.is_empty() && matches(mask_dir, dir);
     same || recurse && dir.to_lowercase().starts_with(&(mask_dir.to_lowercase() + "/"))
 }
 
-/// Exclusion masks: like [`selects`], and a bare name excludes it wherever it is.
-pub fn excludes(mask: &str, path: &str) -> bool {
+/// The masks of `-x` and `-n`. They differ from [`selects`] in where they look:
+///
+/// - `name` means that file or folder at the top only.
+/// - `*.txt` matches names in any folder, `docs/*.txt` in `docs` and below.
+/// - `*/name` matches in any folder including the top.
+/// - `*tmp*/` matches folders, and so everything in them.
+pub fn filters(mask: &str, path: &str, is_dir: bool) -> bool {
+    let folders_only = mask.ends_with(['/', '\\']) && has_wildcard(mask);
     let mask = normalize(mask);
-    if mask.contains('/') {
-        return selects(&mask, path, true);
+    if !has_wildcard(&mask) {
+        return selects(&mask, path, false);
     }
-    path.split('/').any(|part| matches(&mask, part))
+    let (mask_dir, mask_name) = mask.rsplit_once('/').unwrap_or(("*", &mask));
+    let fits = |path: &str| {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        matches(mask_name, name)
+            && (matches(mask_dir, dir) || dir.to_lowercase().starts_with(&(mask_dir.to_lowercase() + "/")))
+    };
+    if !folders_only {
+        return fits(path);
+    }
+    let parents = path.match_indices('/').map(|(at, _)| &path[..at]);
+    parents.into_iter().chain(is_dir.then_some(path)).any(fits)
 }
 
 #[cfg(test)]
@@ -105,7 +122,16 @@ mod tests {
         assert!(selects("docs/*.txt", "docs/a.txt", false));
         assert!(!selects("docs/*.txt", "docs/x/a.txt", false));
         assert!(selects("docs/*.txt", "docs/x/a.txt", true));
-        assert!(excludes(".git", "src/.git/config"));
-        assert!(!excludes(".git", "src/.gitignore"));
+        assert!(!selects("*/a.txt", "a.txt", false));
+    }
+    #[test]
+    fn filtering() {
+        assert!(filters("a.txt", "a.txt", false) && !filters("a.txt", "docs/a.txt", false));
+        assert!(filters("*\\a.txt", "a.txt", false) && filters("*\\a.txt", "x/y/a.txt", false));
+        assert!(filters("docs", "docs/a/b", false) && !filters("docs", "x/docs", true));
+        assert!(filters("docs\\*.txt", "docs/sub/a.txt", false));
+        assert!(filters("*tmp*\\", "x/mytmp/a", false) && filters("*tmp*\\", "x/mytmp", true));
+        assert!(!filters("*tmp*\\", "x/mytmp", false));
+        assert!(!filters("*tmp*", "mytmp/a", false));
     }
 }

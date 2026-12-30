@@ -2,13 +2,13 @@
 use rustrar_core::control::Control;
 use rustrar_core::format::Target;
 use rustrar_core::ops::add::{AddOptions, add};
-use rustrar_core::ops::scan::{ScanOptions, StorePaths, scan};
+use rustrar_core::ops::scan::{Recurse, ScanOptions, StorePaths, scan};
 use rustrar_core::write::{Method, WriteOptions};
 use rustrar_core::{Error, Quiet};
 
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().collect();
-    let options = ScanOptions { paths: StorePaths::WithoutBase, ..Default::default() };
+    let options = ScanOptions { recurse: Recurse::Always, paths: StorePaths::WithoutBase, ..Default::default() };
     let (files, _) = scan(&[format!("{}/", args[1])], &options, &Quiet)?;
     let out = std::path::Path::new(&args[2]);
     let make = |name: String, write: WriteOptions| {

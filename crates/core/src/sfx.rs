@@ -93,6 +93,26 @@ impl SfxConfig {
     }
 }
 
+/// Finds a module next to the program: `rustrar-sfx` with a window, `rustrar-sfx-console` without.
+pub fn module(name: Option<&str>, console: bool) -> Result<std::path::PathBuf> {
+    let extension = std::env::consts::EXE_SUFFIX;
+    let default = if console { "rustrar-sfx-console" } else { "rustrar-sfx" };
+    let file = match name {
+        Some(n) if n.contains('.') => n.to_string(),
+        Some(n) => format!("{n}{extension}"),
+        None => format!("{default}{extension}"),
+    };
+    let direct = std::path::PathBuf::from(&file);
+    if name.is_some() && direct.is_file() {
+        return Ok(direct);
+    }
+    let beside = std::env::current_exe()?.with_file_name(&file);
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    Err(crate::Error::other(format!("The self-extracting module {file} is not in the program folder")))
+}
+
 pub struct Embedded {
     pub offset: u64,
     pub len: u64,

@@ -71,7 +71,7 @@ pub fn convert(
     }
     drop(archive);
     let scan_options = ScanOptions {
-        recurse: Recurse::Default,
+        recurse: Recurse::Always,
         paths: StorePaths::WithoutBase,
         links: true,
         ..Default::default()

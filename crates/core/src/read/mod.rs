@@ -140,7 +140,21 @@ fn open_reader(path: &Path, password: Option<&str>) -> Result<(PathBuf, Box<dyn 
         return Ok((path.to_path_buf(), Box::new(reader)));
     }
     let source = Source::file(path)?;
-    Ok((path.to_path_buf(), open_source(&source, path, password)?))
+    let reader = open_source(&source, path, password)?;
+    let first = match reader.info() {
+        i if i.format == Format::Rar && i.volumes > 1 => volumes(path).swap_remove(0),
+        _ => path.to_path_buf(),
+    };
+    Ok((first, reader))
+}
+
+/// The files that make up an archive, by their names: all its volumes, or just itself.
+pub fn volumes(path: &Path) -> Vec<PathBuf> {
+    if let Some(set) = source::numbered_set(path).or_else(|| source::spanned_zip_set(path)) {
+        return set;
+    }
+    let set = rars::volume_name::find_set(path);
+    if set.is_empty() { vec![path.to_path_buf()] } else { set }
 }
 
 fn open_source(source: &Source, path: &Path, password: Option<&str>) -> Result<Box<dyn ArchiveReader>> {

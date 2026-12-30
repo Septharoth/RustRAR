@@ -48,7 +48,8 @@ fn metadata() {
     let a = read::open(&fixture("rar4-comment.rar"), None, &Quiet).unwrap();
     assert_eq!(a.info().comment.as_deref(), Some("A comment"));
     assert!(!a.info().locked);
-    assert_eq!(read::open(&fixture("rar5-vol.part2.rar"), None, &Quiet).unwrap().info().volumes, 2);
+    let second = read::open(&fixture("rar5-vol.part2.rar"), None, &Quiet).unwrap();
+    assert_eq!((second.info().volumes, second.path), (2, fixture("rar5-vol.part1.rar")));
     for name in ["rar5.rar", "rar4.rar"] {
         let a = read::open(&fixture(name), None, &Quiet).unwrap();
         let hello = a.entries().iter().find(|e| e.path == "hello.txt").unwrap();

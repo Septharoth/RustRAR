@@ -1,6 +1,7 @@
 //! Finding the files to add.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use super::Selection;
 use crate::control::{Event, Host};
@@ -44,7 +45,8 @@ pub struct ScanOptions {
     /// `-ap`: put in front of every name.
     pub prefix: String,
     pub selection: Selection,
-    pub skip_empty_folders: bool,
+    /// `-ed`: only files, without entries for the folders they are in.
+    pub no_folders: bool,
     /// `-ol`: store links as links.
     pub links: bool,
     /// `-ao`: only files with the Archive attribute.
@@ -59,7 +61,7 @@ pub struct ScanOptions {
 
 /// Collects what `arguments` name. Problems with single files are reported and passed over.
 pub fn scan(arguments: &[String], options: &ScanOptions, host: &dyn Host) -> Result<(Vec<SourceFile>, usize)> {
-    let mut scan = Scan { options, host, files: Vec::new(), errors: 0 };
+    let mut scan = Scan { options, host, files: Vec::new(), errors: 0, left_out: 0 };
     for argument in arguments {
         scan.argument(argument)?;
     }
@@ -74,6 +76,8 @@ struct Scan<'a> {
     host: &'a dyn Host,
     files: Vec<SourceFile>,
     errors: usize,
+    /// Folders that a wildcard matched, but that need -r.
+    left_out: usize,
 }
 
 impl Scan<'_> {
@@ -84,15 +88,16 @@ impl Scan<'_> {
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let recurse = self.options.recurse;
 
+        let deep = matches!(recurse, Recurse::Always | Recurse::Wildcards);
         let wild = mask::has_wildcard(&name) && !path.exists();
         if wild || recurse == Recurse::Always && !path.is_dir() {
             if base.to_string_lossy().contains(['*', '?']) {
                 return Err(Error::unsupported(format!("Wildcards in folder names are not supported: {argument}")));
             }
-            let deep = matches!(recurse, Recurse::Always) || wild && recurse == Recurse::Wildcards;
             let before = self.files.len();
             let folder = if base.as_os_str().is_empty() { Path::new(".") } else { &base };
-            self.folder(folder, &base, Some(&name), deep, wild && recurse == Recurse::Default)?;
+            self.folder(folder, &base, Some(&name), deep)?;
+            self.mention_folders(argument);
             if self.files.len() == before {
                 self.missing(argument);
             }
@@ -103,18 +108,29 @@ impl Scan<'_> {
             return Ok(());
         }
         if path.is_dir() {
-            // "folder\" means its contents, so they are stored without its name with -ep1.
-            let root = if trailing || name.is_empty() { path.clone() } else { base };
-            if !trailing && !name.is_empty() {
-                self.add(&path, &root);
+            // "folder\" means the files in it, so they are stored without its name with -ep1. A whole
+            // drive goes with its subfolders.
+            if name.is_empty() || trailing {
+                self.folder(&path, &path, None, deep || name.is_empty() && recurse != Recurse::Never)?;
+                self.mention_folders(argument);
+                return Ok(());
             }
+            self.add(&path, &base);
             if recurse != Recurse::Never {
-                self.folder(&path, &root, None, true, false)?;
+                self.folder(&path, &base, None, true)?;
             }
             return Ok(());
         }
         self.add(&path, &base);
         Ok(())
+    }
+
+    fn mention_folders(&mut self, argument: &str) {
+        let n = std::mem::take(&mut self.left_out);
+        if n > 0 && self.options.recurse != Recurse::Never {
+            let text = format!("{argument}: {n} folders are left out. Use -r to add them, or name them");
+            self.host.event(Event::Info(text));
+        }
     }
 
     fn missing(&mut self, argument: &str) {
@@ -123,8 +139,7 @@ impl Scan<'_> {
         self.host.event(Event::File { verb: "Adding", name: argument, result: Err(&error) });
     }
 
-    /// `whole`: folders that match the mask are added with their contents.
-    fn folder(&mut self, folder: &Path, root: &Path, mask: Option<&str>, deep: bool, whole: bool) -> Result<()> {
+    fn folder(&mut self, folder: &Path, root: &Path, mask: Option<&str>, deep: bool) -> Result<()> {
         let mut entries: Vec<_> = match std::fs::read_dir(folder) {
             Ok(entries) => entries.filter_map(|e| e.ok()).collect(),
             Err(e) => {
@@ -146,25 +161,42 @@ impl Scan<'_> {
             let matches = mask.is_none_or(|m| mask::matches(m, &name));
             let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
             let is_dir = if is_link { path.is_dir() } else { entry.file_type().is_ok_and(|t| t.is_dir()) };
+            if is_dir && !deep {
+                self.left_out += matches as usize;
+                continue;
+            }
             if matches {
                 if !self.add(&path, root) && is_dir {
                     continue;
                 }
-            } else if is_dir && deep && !self.allowed(&self.name(&path, root), true, 0, None) {
+            } else if is_dir && !self.allowed(&path, root, true, 0, None) {
                 continue;
             }
             // Following folder links could go round in circles.
-            if is_dir && !is_link && (deep || matches && whole) {
-                let mask = if matches && whole { None } else { mask };
-                self.folder(&path, root, mask, true, false)?;
+            if is_dir && !is_link {
+                self.folder(&path, root, mask, true)?;
             }
         }
         Ok(())
     }
 
-    fn allowed(&self, name: &str, is_dir: bool, size: u64, modified: Option<std::time::SystemTime>) -> bool {
-        self.options.selection.exclude.iter().all(|m| !mask::excludes(m, name))
-            && (is_dir || self.options.selection.allows(name, false, size, modified))
+    /// Whether a mask fits the path as typed, rather than the name it is stored under.
+    fn hit(&self, masks: &[String], path: &Path, root: &Path, is_dir: bool) -> bool {
+        let text = |p: &Path| mask::normalize(&p.to_string_lossy());
+        let mut names = vec![text(path)];
+        if path.is_absolute() {
+            names.extend(path.strip_prefix(root).ok().map(text));
+        } else if masks.iter().any(|m| Path::new(m).is_absolute()) {
+            names.extend(std::path::absolute(path).ok().as_deref().map(text));
+        }
+        masks.iter().any(|m| names.iter().any(|n| mask::filters(m, n, is_dir)))
+    }
+
+    fn allowed(&self, path: &Path, root: &Path, is_dir: bool, size: u64, modified: Option<SystemTime>) -> bool {
+        let selection = &self.options.selection;
+        !self.hit(&selection.exclude, path, root, is_dir)
+            && (is_dir || selection.only.is_empty() || self.hit(&selection.only, path, root, false))
+            && (is_dir || selection.allows_values(size, modified))
     }
 
     /// Returns whether it was accepted.
@@ -199,7 +231,7 @@ impl Scan<'_> {
         if file.name.is_empty() {
             return true;
         }
-        let selected = self.allowed(&file.name, file.is_dir, file.size, file.modified);
+        let selected = self.allowed(path, root, file.is_dir, file.size, file.modified);
         let attributes = file.attributes.unwrap_or(0);
         let attributes_fit = attributes & options.exclude_attributes == 0
             && (options.require_attributes == 0 || attributes & options.require_attributes != 0 || file.is_dir)
@@ -208,10 +240,9 @@ impl Scan<'_> {
             return false;
         }
         if file.is_dir {
-            let conditional = !options.selection.allows(&file.name, true, 0, None) || options.archive_attribute_only;
-            let drop_empty = options.skip_empty_folders || conditional;
-            let empty = std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none());
-            if options.paths == StorePaths::None || conditional || drop_empty && empty {
+            let s = &options.selection;
+            let conditional = !s.is_unconditional() || !s.only.is_empty() && !self.hit(&s.only, path, root, true) || options.archive_attribute_only;
+            if options.paths == StorePaths::None || conditional || options.no_folders {
                 return true;
             }
         }
@@ -301,7 +332,7 @@ mod tests {
         let deep = ScanOptions { recurse: Recurse::Always, ..base.clone() };
         assert_eq!(names(&[txt], &deep), ["a.txt", "sub/c.txt"]);
         let excluded = ScanOptions {
-            selection: Selection { exclude: vec!["sub".into()], ..Default::default() },
+            selection: Selection { exclude: vec!["src/sub".into()], ..Default::default() },
             prefix: "pre\\fix".into(),
             ..base.clone()
         };

@@ -1,0 +1,20 @@
+[package]
+name = "rustrar-cli"
+description = "Command line of RustRAR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rustrar"
+path = "src/main.rs"
+
+[dependencies]
+rustrar-core.workspace = true
+ctrlc = { version = "3.4", features = ["termination"] }
+rpassword = "7"
+
+[dev-dependencies]
+tempfile = "3"

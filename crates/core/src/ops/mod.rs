@@ -22,7 +22,6 @@ pub struct Selection {
     pub exclude: Vec<String>,
     /// `-n`: also has to match one of these, if there are any.
     pub only: Vec<String>,
-    pub recurse: bool,
     /// `-sl`, `-sm`.
     pub smaller_than: Option<u64>,
     pub larger_than: Option<u64>,
@@ -41,20 +40,21 @@ impl Selection {
 
     /// The conditions other than the masks, shared with files on disk.
     pub fn allows(&self, path: &str, is_dir: bool, size: u64, modified: Option<std::time::SystemTime>) -> bool {
-        if self.exclude.iter().any(|m| mask::excludes(m, path)) {
+        if self.exclude.iter().any(|m| mask::filters(m, path, is_dir)) {
             return false;
         }
-        if !self.only.is_empty() && !is_dir && !self.only.iter().any(|m| mask::selects(m, path, true)) {
+        if !self.only.is_empty() && !self.only.iter().any(|m| mask::filters(m, path, is_dir)) {
             return false;
         }
-        if is_dir {
-            // Conditions on contents would otherwise leave behind trees of empty folders.
-            return self.smaller_than.is_none()
-                && self.larger_than.is_none()
-                && self.after.is_none()
-                && self.before.is_none()
-                && self.only.is_empty();
-        }
+        // Conditions on contents would otherwise leave behind trees of empty folders.
+        if is_dir { self.is_unconditional() } else { self.allows_values(size, modified) }
+    }
+
+    pub(crate) fn is_unconditional(&self) -> bool {
+        self.smaller_than.is_none() && self.larger_than.is_none() && self.after.is_none() && self.before.is_none()
+    }
+
+    pub(crate) fn allows_values(&self, size: u64, modified: Option<std::time::SystemTime>) -> bool {
         self.smaller_than.is_none_or(|l| size < l)
             && self.larger_than.is_none_or(|l| size > l)
             && self.after.is_none_or(|t| modified.is_some_and(|m| m >= t))
@@ -62,7 +62,7 @@ impl Selection {
     }
 
     pub fn matches(&self, entry: &Entry) -> bool {
-        (self.masks.is_empty() || self.masks.iter().any(|m| mask::selects(m, &entry.path, self.recurse)))
+        (self.masks.is_empty() || self.masks.iter().any(|m| mask::selects(m, &entry.path, true)))
             && self.allows(&entry.path, entry.is_dir, entry.size.unwrap_or(0), entry.modified)
     }
 
