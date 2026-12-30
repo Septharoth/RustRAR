@@ -75,6 +75,10 @@ pub fn archive_stem(path: &Path) -> String {
     strip(&|e| {
         e == "tar" || e.strip_prefix("part").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     });
+    // `...zip` would give `..`: a folder of its own that is the one above.
+    if name.trim_matches(['.', ' ']).is_empty() {
+        return "archive".into();
+    }
     name
 }
 
@@ -184,7 +188,8 @@ mod tests {
     fn stems() {
         for (name, stem) in [
             ("a.tar.gz", "a"), ("b.part01.rar", "b"), ("c.7z.001", "c"), ("d.zip", "d"), ("e.v1.2.zip", "e.v1.2"),
-            ("noext", "noext"),
+            ("noext", "noext"), ("...zip", "archive"), ("..zip", "archive"), ("...tar.gz", "archive"),
+            ("...part1.rar", "archive"), ("...", "archive"), (".. .zip", "archive"),
         ] {
             assert_eq!(archive_stem(Path::new(name)), stem);
         }

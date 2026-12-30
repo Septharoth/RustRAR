@@ -167,3 +167,13 @@ fn errors() {
     b.ok("x x.zip none.txt", 10);
     assert!(b.ok("?", 0).contains("Commands"));
 }
+
+#[test]
+fn a_folder_of_its_own_is_never_the_one_above() {
+    let b = Bench::new();
+    std::fs::create_dir(b.path("in")).unwrap();
+    b.ok("a -ep in/...zip sub/c.txt", 0);
+    b.ok("x -ad -y in/...zip in/", 0);
+    assert!(!b.path("c.txt").exists(), "unpacked into the folder above");
+    assert_eq!(b.read("in/archive/c.txt").as_deref(), Some("gamma"));
+}
