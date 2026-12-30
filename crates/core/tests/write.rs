@@ -653,3 +653,23 @@ fn converting_keeps_links_that_may_not_be_unpacked() {
     assert!(matches!(&link.link, Some(rustrar_core::Link::Symbolic(t)) if t == "/usr/share/doc"), "{:?}", link.link);
     assert!(archive.entries().iter().any(|e| e.path == "file.txt"));
 }
+
+/// Off Windows, names that differ only in case are two files, also through adding and unpacking.
+#[cfg(unix)]
+#[test]
+fn names_that_differ_in_case_stay_two_files() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.src.join("README"), "upper").unwrap();
+    std::fs::write(s.src.join("readme"), "lower").unwrap();
+    for target in [Target::Zip, Target::SevenZip, Target::Tar] {
+        let path = s.path(&format!("case.{}", target.extension()));
+        add(&path, files_in(&s.src), &AddOptions { write: to(target), ..Default::default() }, &Quiet, &Control::new()).unwrap();
+        let out = s.path(&format!("out-{}", target.extension()));
+        let mut archive = read::open(&path, None, &Quiet).unwrap();
+        let all = (0..archive.entries().len()).collect();
+        // Asking, with nobody to answer yes: had they been taken for one, the second would be left out.
+        extract(&mut archive, &all, &out, &ExtractOptions::default(), &Quiet, &Control::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("README")).unwrap(), "upper", "{target:?}");
+        assert_eq!(std::fs::read_to_string(out.join("readme")).unwrap(), "lower", "{target:?}");
+    }
+}
