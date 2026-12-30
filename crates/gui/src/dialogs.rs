@@ -1474,6 +1474,9 @@ impl SettingsDialog {
             error: None,
         }
     }
+    pub fn integration(settings: &Settings) -> Self {
+        SettingsDialog { tab: SettingsTab::Integration, ..Self::new(settings) }
+    }
     pub fn passwords(settings: &Settings) -> Self {
         SettingsDialog { tab: SettingsTab::Passwords, ..Self::new(settings) }
     }

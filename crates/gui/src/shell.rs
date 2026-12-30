@@ -160,7 +160,7 @@ mod windows {
         }
     }
 
-    pub(super) fn set_value(key: &str, name: &str, value: &str) -> bool {
+    pub fn set_value(key: &str, name: &str, value: &str) -> bool {
         let (key, name, value) = (wide(OsStr::new(key)), wide(OsStr::new(name)), wide(OsStr::new(value)));
         // SAFETY: zero-terminated strings, and the size in bytes of the value.
         unsafe {
@@ -174,7 +174,7 @@ mod windows {
             ) == 0
         }
     }
-    pub(super) fn get_value(key: &str, name: &str) -> Option<String> {
+    pub fn get_value(key: &str, name: &str) -> Option<String> {
         let (key, name) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
         let mut buf = [0u16; 1024];
         let mut size = size_of_val(&buf) as u32;
@@ -192,7 +192,7 @@ mod windows {
         };
         ok.then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
     }
-    fn delete_key(key: &str) {
+    pub fn delete_key(key: &str) {
         let key = wide(OsStr::new(key));
         // SAFETY: a zero-terminated string.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
@@ -203,7 +203,7 @@ mod windows {
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
     }
 
-    const CLASS: &str = r"Software\Classes\RustRAR.Archive";
+    pub const CLASS: &str = r"Software\Classes\RustRAR.Archive";
     const VERBS: [(&str, &str, &str); 3] = [
         ("RustRAR.Here", "Extract here", "extract --smart \"%1\""),
         ("RustRAR.To", "Extract to a folder...", "extract \"%1\""),
@@ -290,6 +290,12 @@ mod windows {
     pub fn associations_changed() {
         // SAFETY: this event takes no items.
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) };
+    }
+
+    pub fn confirm(title: &str, text: &str) -> bool {
+        let (title, text) = (wide(OsStr::new(title)), wide(OsStr::new(text)));
+        // SAFETY: zero-terminated strings.
+        unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
     }
 
     pub fn message(title: &str, text: &str) {

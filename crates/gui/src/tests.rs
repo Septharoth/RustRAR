@@ -323,3 +323,18 @@ fn files_for_a_drag() {
     // The archive can still be used.
     assert!(app.browser.archive.as_ref().unwrap().reader.is_some());
 }
+
+/// The pictures in the README, of the archive in `RUSTRAR_DEMO`. Run by hand.
+#[test]
+#[ignore]
+fn readme_pictures() {
+    let path = PathBuf::from(std::env::var_os("RUSTRAR_DEMO").unwrap());
+    let mut w = window(Launch::Browse(Some(path.clone())), Theme::Light);
+    w.state_mut().browser.sort_by(crate::browser::Column::Name);
+    w.state_mut().browser.sort_by(crate::browser::Column::Name);
+    settle(&mut w);
+    shot(&mut w, "window-light");
+    let mut w = window(Launch::Browse(Some(path)), Theme::Dark);
+    press(&mut w, "Extract To");
+    shot(&mut w, "extract-dark");
+}

@@ -1,0 +1,12 @@
+Title=RustRAR setup
+Path=%LOCALAPPDATA%\Programs\RustRAR
+Setup=rustrar-gui.exe --install
+Overwrite=1
+Text
+{
+This installs RustRAR, a free and open source archive manager, for your account.
+
+It opens RAR, ZIP, 7Z, TAR, CAB, ISO and other archives, and creates ZIP, 7Z and TAR.
+
+You can choose the kinds of files to open with it afterwards. To remove it, use the list of programs in Windows' settings.
+}

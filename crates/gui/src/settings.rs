@@ -168,8 +168,10 @@ impl Settings {
         if let Some((path, data)) = Self::path().and_then(|p| Some((p.clone(), std::fs::read(p).ok()?))) {
             match serde_json::from_slice(&data) {
                 Ok(s) => settings = s,
+                // An empty file only says that the settings belong next to the program.
+                Err(_) if data.trim_ascii().is_empty() => {}
                 // Saved passwords may still be of use in it.
-                Err(_) => drop(std::fs::rename(&path, path.with_extension("bad.json"))),
+                Err(_) => drop(std::fs::copy(&path, path.with_extension("bad.json"))),
             }
         }
         if settings.profiles.is_empty() {

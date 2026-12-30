@@ -1,14 +1,17 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 //! RustRAR's window.
 //!
-//! - `RustRAR [archive or folder]` opens the main window.
-//! - `RustRAR add [--now] <files>`, `RustRAR extract [--smart|--here] <archives>` and
-//!   `RustRAR test <archives>` do one job and close. Explorer's menu uses these.
+//! - `rustrar-gui [archive or folder]` opens the main window.
+//! - `rustrar-gui add [--now] <files>`, `rustrar-gui extract [--smart|--here] <archives>` and
+//!   `rustrar-gui test <archives>` do one job and close. Explorer's menu uses these.
+//! - `--install` and `--uninstall` are for the setup program.
 
 mod app;
 mod batch;
 mod browser;
 mod dialogs;
+#[cfg(windows)]
+mod install;
 mod jobs;
 mod settings;
 mod shell;
@@ -26,6 +29,8 @@ pub enum Launch {
     Add { files: Vec<PathBuf>, now: bool },
     Extract { archives: Vec<PathBuf>, how: Where },
     Test(Vec<PathBuf>),
+    /// The main window with its settings, for after the installation.
+    Welcome,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +44,20 @@ pub enum Where {
 
 fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
     let command = arguments.first().map(|a| a.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    #[cfg(windows)]
+    match command.as_str() {
+        "--install" => {
+            if let Err(e) = install::install() {
+                shell::message("RustRAR", &e);
+            }
+            return Some(Launch::Welcome);
+        }
+        "--uninstall" => {
+            install::uninstall();
+            return None;
+        }
+        _ => {}
+    }
     let is_command = matches!(command.as_str(), "add" | "extract" | "test") && arguments.len() > 1;
     if !is_command {
         return Some(Launch::Browse(arguments.into_iter().next().map(PathBuf::from)));
@@ -59,13 +78,19 @@ fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
     })
 }
 
+/// Set for a second attempt with the other way of drawing.
+const FALLBACK: &str = "RUSTRAR_DIRECT3D";
+
 fn main() {
     let Some(launch) = launch(std::env::args_os().skip(1).collect()) else { return };
     let settings = settings::Settings::load();
-    let solo = !matches!(launch, Launch::Browse(_));
+    let solo = !matches!(launch, Launch::Browse(_) | Launch::Welcome);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).unwrap_or_default();
     let size = if solo { [640.0, 560.0] } else { settings.window.unwrap_or([980.0, 640.0]) };
+    // OpenGL starts fastest. Remote desktops and virtual machines may lack it, but have Direct3D.
+    let fallback = std::env::var_os(FALLBACK).is_some();
     let options = eframe::NativeOptions {
+        renderer: if fallback { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow },
         viewport: egui::ViewportBuilder::default()
             .with_title("RustRAR")
             .with_app_id("RustRAR")
@@ -78,6 +103,14 @@ fn main() {
     };
     let result = eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
     if let Err(e) = result {
+        // A process can open its first window only once, so another one has to try.
+        if !fallback {
+            let program = std::env::current_exe().unwrap_or_default();
+            let again = std::process::Command::new(program).args(std::env::args_os().skip(1)).env(FALLBACK, "1").spawn();
+            if again.is_ok() {
+                return;
+            }
+        }
         shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, rustrar.exe, still works."));
         std::process::exit(1);
     }

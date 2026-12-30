@@ -33,6 +33,18 @@ fn dictionary(options: &WriteOptions, total: u64) -> u32 {
     wanted.min(total.max(64 << 10).next_power_of_two()).min(affordable) as u32
 }
 
+/// Dictionary and chunk size for LZMA2, where each thread compresses a chunk of its own. Smaller
+/// chunks keep more threads busy, larger ones find more repetitions.
+fn chunks(options: &WriteOptions, dict: u64, total: u64, threads: usize) -> (u32, u64) {
+    let least = match options.dictionary {
+        // Asked for: then it should be of use.
+        Some(_) => dict,
+        None => [4 << 20, 8 << 20, 8 << 20, 24 << 20, 64 << 20][options.level.clamp(1, 5) as usize - 1],
+    };
+    let chunk = total.div_ceil(threads.max(1) as u64).clamp(least, (dict * 3).max(least));
+    (dict.min(chunk.next_power_of_two()) as u32, chunk)
+}
+
 fn compression(options: &WriteOptions, total: u64, threads: usize) -> EncoderConfiguration {
     let level = [1, 3, 6, 7, 9][options.level.clamp(1, 5) as usize - 1];
     let pick = |levels: [u32; 5]| levels[options.level.clamp(1, 5) as usize - 1];
@@ -51,10 +63,7 @@ fn compression(options: &WriteOptions, total: u64, threads: usize) -> EncoderCon
         Method::Brotli => (EncoderMethod::BROTLI, BrotliOptions::from_quality_window(pick([1, 4, 6, 9, 11]), 22).into()),
         Method::Lz4 => (EncoderMethod::LZ4, Lz4Options::default().into()),
         Method::Auto | Method::Lzma2 | Method::Xz => {
-            let dict = dictionary(options, total);
-            // Each thread compresses its own chunk. Larger chunks compress better, and with
-            // several times the dictionary the loss is small.
-            let chunk = (dict as u64 * 3).max(4 << 20);
+            let (dict, chunk) = chunks(options, dictionary(options, total) as u64, total, threads);
             let per_thread = dict as u64 * 12 + chunk * 2;
             let affordable = (crate::platform::free_memory() / 2 / per_thread).max(1);
             let threads = (threads as u64).min(affordable).min(total.div_ceil(chunk).max(1)) as u32;
@@ -380,4 +389,22 @@ fn keep_entries<W: Write + Seek>(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_keep_the_threads_busy() {
+        let options = |level, dictionary| WriteOptions { level, dictionary, ..Default::default() };
+        // 240 MB for 24 threads.
+        let (dict, chunk) = chunks(&options(3, None), 32 << 20, 240 << 20, 24);
+        assert_eq!((dict, chunk), (16 << 20, 10 << 20));
+        // Best compression comes before speed, and a dictionary asked for is used in full.
+        assert_eq!(chunks(&options(5, None), 128 << 20, 240 << 20, 24).1, 64 << 20);
+        assert_eq!(chunks(&options(3, Some(128 << 20)), 128 << 20, 240 << 20, 24), (128 << 20, 128 << 20));
+        // Large archives have enough for everyone.
+        assert_eq!(chunks(&options(3, None), 32 << 20, 1 << 40, 24), (32 << 20, 96 << 20));
+    }
 }

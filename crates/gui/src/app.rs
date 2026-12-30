@@ -158,7 +158,7 @@ impl App {
             nested: false,
             dialogs: Vec::new(),
             replies: HashMap::new(),
-            solo: !matches!(launch, Launch::Browse(_)),
+            solo: !matches!(launch, Launch::Browse(_) | Launch::Welcome),
             temp: None,
             watched: Vec::new(),
             icons: HashMap::new(),
@@ -181,6 +181,7 @@ impl App {
         let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
         match launch {
             Launch::Browse(None) => {}
+            Launch::Welcome => app.dialogs.push(Box::new(dialogs::SettingsDialog::integration(&app.settings))),
             Launch::Browse(Some(path)) => {
                 let path = absolute(path);
                 if path.is_dir() {
