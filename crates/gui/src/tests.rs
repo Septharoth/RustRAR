@@ -1,0 +1,306 @@
+//! Drives the whole window without showing it. With `RUSTRAR_SHOTS=folder` set, the tests also
+//! save pictures of it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Key, Modifiers, accesskit::Role};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use rustrar_core::ops::add::{self, AddOptions};
+use rustrar_core::ops::scan::{ScanOptions, StorePaths, scan};
+use rustrar_core::{Control, Quiet, read};
+
+use crate::app::App;
+use crate::browser::Place;
+use crate::settings::{Settings, Theme};
+use crate::{Launch, Where};
+
+type Window = Harness<'static, App>;
+
+fn window(launch: Launch, theme: Theme) -> Window {
+    let settings = Settings { theme, ..Default::default() };
+    let size = if matches!(launch, Launch::Browse(_)) { [980.0, 640.0] } else { [640.0, 520.0] };
+    let dark = if theme == Theme::Dark { eframe::egui::Theme::Dark } else { eframe::egui::Theme::Light };
+    let mut w = Harness::builder()
+        .with_theme(dark)
+        .with_size(size)
+        .with_max_steps(20)
+        .build_eframe(move |cc| App::new(&cc.egui_ctx, settings, launch));
+    settle(&mut w);
+    w
+}
+
+/// Runs frames until no task works any more, or one has a question.
+fn settle(w: &mut Window) {
+    let start = Instant::now();
+    loop {
+        w.run_steps(3);
+        if w.state().tasks.iter().all(|t| t.question.is_some()) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "a task doesn't end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.run_steps(3);
+}
+
+fn shot(w: &mut Window, name: &str) {
+    if let Some(folder) = std::env::var_os("RUSTRAR_SHOTS") {
+        w.run_steps(12);
+        w.render().unwrap().save(Path::new(&folder).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+fn press(w: &mut Window, label: &str) {
+    w.get_by_role_and_label(Role::Button, label).click();
+    settle(w);
+}
+
+fn key(w: &mut Window, modifiers: Modifiers, key: Key) {
+    w.key_press_modifiers(modifiers, key);
+    settle(w);
+}
+
+fn select(w: &mut Window, name: &str) {
+    w.state_mut().browser.select_name(name);
+    assert!(!w.state().browser.selected.is_empty(), "{name} isn't listed");
+    settle(w);
+}
+
+fn names(w: &Window) -> Vec<String> {
+    w.state().browser.rows.iter().map(|r| r.name.clone()).collect()
+}
+
+fn sample(folder: &Path) {
+    fs::create_dir_all(folder.join("docs/deep")).unwrap();
+    fs::write(folder.join("readme.txt"), "Hello from RustRAR\nSecond line\n").unwrap();
+    fs::write(folder.join("docs/manual.txt"), "manual ".repeat(3000)).unwrap();
+    fs::write(folder.join("docs/deep/data.bin"), (0..50_000u32).map(|i| (i * i >> 5) as u8).collect::<Vec<_>>()).unwrap();
+}
+
+/// A folder with files and an archive of them.
+fn archive(name: &str, change: impl FnOnce(&mut AddOptions)) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    sample(&files);
+    let path = dir.path().join(name);
+    let mut options = AddOptions::default();
+    options.write.target = rustrar_core::format::Target::from_path(&path).unwrap();
+    change(&mut options);
+    let scan_options = ScanOptions { paths: StorePaths::WithoutBase, ..Default::default() };
+    let list = ["readme.txt", "docs"].map(|n| files.join(n).display().to_string());
+    let (found, _) = scan(&list, &scan_options, &Quiet).unwrap();
+    add::add(&path, found, &options, &Quiet, &Control::default()).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn browse_and_extract() {
+    let (dir, path) = archive("a.7z", |_| {});
+    let mut w = window(Launch::Browse(Some(path.clone())), Theme::Light);
+    assert_eq!(names(&w), ["..", "docs", "readme.txt"]);
+    shot(&mut w, "archive-light");
+
+    // Into a folder and back with the keyboard.
+    select(&mut w, "docs");
+    key(&mut w, Modifiers::NONE, Key::Enter);
+    assert_eq!(names(&w), ["..", "deep", "manual.txt"]);
+    key(&mut w, Modifiers::NONE, Key::Backspace);
+    assert_eq!(names(&w), ["..", "docs", "readme.txt"]);
+
+    w.state_mut().browser.selected.clear();
+    press(&mut w, "Extract To");
+    shot(&mut w, "extract");
+    press(&mut w, "OK");
+    let out = dir.path().join("a");
+    assert_eq!(fs::read(out.join("docs/manual.txt")).unwrap(), "manual ".repeat(3000).as_bytes());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+
+    // A second time there are files in the way.
+    press(&mut w, "Extract To");
+    press(&mut w, "OK");
+    shot(&mut w, "overwrite");
+    press(&mut w, "Skip all");
+    assert!(w.state().tasks.is_empty());
+
+    // Only what is selected, relative to the folder shown.
+    fs::remove_dir_all(&out).unwrap();
+    w.state_mut().go(Place::Archive("docs".into()));
+    settle(&mut w);
+    select(&mut w, "manual.txt");
+    press(&mut w, "Extract To");
+    press(&mut w, "OK");
+    assert!(out.join("manual.txt").is_file());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+}
+
+#[test]
+fn change_an_archive() {
+    let (_dir, path) = archive("a.zip", |o| o.write.comment = Some("What this is about".into()));
+    let mut w = window(Launch::Browse(Some(path.clone())), Theme::Dark);
+    w.get_by_label("What this is about");
+    shot(&mut w, "archive-dark");
+
+    select(&mut w, "readme.txt");
+    key(&mut w, Modifiers::NONE, Key::F2);
+    // The name is selected, without its extension.
+    w.event(eframe::egui::Event::Text("renamed".into()));
+    w.run_steps(3);
+    shot(&mut w, "rename");
+    press(&mut w, "OK");
+    assert_eq!(names(&w), ["..", "docs", "renamed.txt"]);
+
+    select(&mut w, "docs");
+    key(&mut w, Modifiers::NONE, Key::Delete);
+    shot(&mut w, "delete");
+    w.get_all_by_role_and_label(Role::Button, "Delete").last().unwrap().click();
+    settle(&mut w);
+    assert_eq!(names(&w).len(), 2);
+    let left = read::open(&path, None, &Quiet).unwrap();
+    assert_eq!(left.entries().len(), 1);
+    assert_eq!(left.info().comment.as_deref(), Some("What this is about"));
+}
+
+#[test]
+fn passwords() {
+    let (dir, path) = archive("a.7z", |o| {
+        o.write.password = Some("secret".into());
+        o.write.encrypt_names = true;
+    });
+    let mut w = window(Launch::Browse(Some(path)), Theme::Light);
+    for (password, shown) in [("wrong", "password-wrong"), ("secret", "opened")] {
+        w.get_by_role(Role::PasswordInput).focus();
+        w.run_steps(2);
+        w.get_by_role(Role::PasswordInput).type_text(password);
+        w.run_steps(2);
+        press(&mut w, "OK");
+        shot(&mut w, shown);
+    }
+    assert_eq!(names(&w), ["..", "docs", "readme.txt"]);
+    // It isn't asked again.
+    press(&mut w, "Extract To");
+    press(&mut w, "OK");
+    assert!(dir.path().join("a/readme.txt").is_file());
+}
+
+#[test]
+fn create_from_explorer() {
+    let dir = tempfile::tempdir().unwrap();
+    sample(&dir.path().join("things"));
+    let files = vec![dir.path().join("things")];
+    let mut w = window(Launch::Add { files: files.clone(), now: false }, Theme::Light);
+    shot(&mut w, "add");
+    for tab in ["Files", "Password", "Comment"] {
+        w.get_by_label(tab).click();
+        w.run_steps(3);
+        shot(&mut w, &format!("add-{}", tab.to_lowercase()));
+    }
+    press(&mut w, "OK");
+    let made = read::open(&dir.path().join("things.7z"), None, &Quiet).unwrap();
+    assert!(made.entries().iter().any(|e| e.path == "things/docs/manual.txt"));
+
+    // Without asking, and next to the first one.
+    window(Launch::Add { files, now: true }, Theme::Light);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn extract_from_explorer() {
+    let (dir, path) = archive("many.zip", |_| {});
+    fs::remove_dir_all(dir.path().join("files")).unwrap();
+    window(Launch::Extract { archives: vec![path.clone()], how: Where::Smart }, Theme::Light);
+    assert!(dir.path().join("many/docs/deep/data.bin").is_file());
+    window(Launch::Extract { archives: vec![path.clone()], how: Where::Here }, Theme::Light);
+    assert!(dir.path().join("docs/deep/data.bin").is_file());
+
+    let mut w = window(Launch::Test(vec![path.clone()]), Theme::Light);
+    w.get_by_label_contains("No errors found");
+    shot(&mut w, "test-solo");
+    let mut data = fs::read(&path).unwrap();
+    let at = data.windows(5).position(|w| w == b"Hello").unwrap();
+    data[at] ^= 0x55;
+    fs::write(&path, data).unwrap();
+    let mut w = window(Launch::Test(vec![path]), Theme::Light);
+    w.get_by_label_contains("readme.txt");
+    shot(&mut w, "test-damaged");
+}
+
+#[test]
+fn find_and_view() {
+    let (dir, path) = archive("a.7z", |_| {});
+    let mut w = window(Launch::Browse(Some(dir.path().into())), Theme::Light);
+    shot(&mut w, "folder");
+    key(&mut w, Modifiers::NONE, Key::F3);
+    // The field for the text has the focus.
+    w.event(eframe::egui::Event::Text("from rustrar".into()));
+    w.run_steps(3);
+    shot(&mut w, "find");
+    w.get_all_by_role_and_label(Role::Button, "Find").last().unwrap().click();
+    settle(&mut w);
+    w.get_by_label("Found 2 files");
+    shot(&mut w, "found");
+    w.get_by_label_contains("a.7z  ›  readme.txt").click();
+    settle(&mut w);
+    assert_eq!(w.state().browser.archive.as_ref().unwrap().path, path);
+    assert!(w.state().browser.selected.contains("readme.txt"));
+    key(&mut w, Modifiers::ALT, Key::V);
+    w.get_by_label("Hello from RustRAR");
+    shot(&mut w, "viewer");
+}
+
+#[test]
+fn archives_in_archives() {
+    let (dir, inner) = archive("inner.zip", |_| {});
+    let outer = dir.path().join("outer.7z");
+    let list = [inner.display().to_string()];
+    let (found, _) = scan(&list, &ScanOptions { paths: StorePaths::WithoutBase, ..Default::default() }, &Quiet).unwrap();
+    add::add(&outer, found, &AddOptions::default(), &Quiet, &Control::default()).unwrap();
+    let mut w = window(Launch::Browse(Some(outer.clone())), Theme::Light);
+    select(&mut w, "inner.zip");
+    key(&mut w, Modifiers::NONE, Key::Enter);
+    settle(&mut w);
+    assert_eq!(names(&w), ["..", "docs", "readme.txt"]);
+    // Its temporary place isn't worth remembering.
+    assert_eq!(w.state().settings.recent, [outer.clone()]);
+}
+
+#[test]
+fn other_dialogs() {
+    let (_dir, path) = archive("a.zip", |_| {});
+    let mut w = window(Launch::Browse(Some(path)), Theme::Light);
+    let dialogs = [
+        (Modifiers::ALT, Key::I, "info"),
+        (Modifiers::ALT, Key::P, "protect"),
+        (Modifiers::ALT, Key::Q, "convert"),
+        (Modifiers::ALT, Key::X, "sfx"),
+        (Modifiers::ALT, Key::M, "comment"),
+        (Modifiers::ALT, Key::B, "benchmark"),
+        (Modifiers::COMMAND, Key::P, "default-password"),
+        (Modifiers::COMMAND, Key::S, "settings"),
+    ];
+    for (modifiers, k, name) in dialogs {
+        key(&mut w, modifiers, k);
+        assert!(w.state().has_dialog(), "{name}");
+        shot(&mut w, name);
+        if name == "settings" {
+            for tab in ["Integration", "Passwords", "Profiles"] {
+                w.get_all_by_label(tab).last().unwrap().click();
+                w.run_steps(3);
+                shot(&mut w, &format!("settings-{}", tab.to_lowercase()));
+            }
+        }
+        key(&mut w, Modifiers::NONE, Key::Escape);
+        assert!(!w.state().has_dialog(), "{name} doesn't close");
+    }
+    press(&mut w, "Wizard");
+    shot(&mut w, "wizard");
+    key(&mut w, Modifiers::NONE, Key::Escape);
+    for menu in ["File", "Commands"] {
+        w.get_by_label(menu).click();
+        w.run_steps(3);
+        shot(&mut w, &format!("menu-{}", menu.to_lowercase()));
+        key(&mut w, Modifiers::NONE, Key::Escape);
+    }
+}

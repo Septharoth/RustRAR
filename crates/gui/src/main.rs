@@ -1,0 +1,83 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+//! RustRAR's window.
+//!
+//! - `RustRAR [archive or folder]` opens the main window.
+//! - `RustRAR add [--now] <files>`, `RustRAR extract [--smart|--here] <archives>` and
+//!   `RustRAR test <archives>` do one job and close. Explorer's menu uses these.
+
+mod app;
+mod batch;
+mod browser;
+mod dialogs;
+mod jobs;
+mod settings;
+mod shell;
+mod task;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+
+use eframe::egui;
+
+pub enum Launch {
+    Browse(Option<PathBuf>),
+    Add { files: Vec<PathBuf>, now: bool },
+    Extract { archives: Vec<PathBuf>, how: Where },
+    Test(Vec<PathBuf>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Where {
+    Ask,
+    /// Into the archive's folder.
+    Here,
+    /// The same, with a folder of its own if the settings say so.
+    Smart,
+}
+
+fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
+    let command = arguments.first().map(|a| a.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let is_command = matches!(command.as_str(), "add" | "extract" | "test") && arguments.len() > 1;
+    if !is_command {
+        return Some(Launch::Browse(arguments.into_iter().next().map(PathBuf::from)));
+    }
+    let (switches, files): (Vec<_>, Vec<_>) =
+        arguments.into_iter().skip(1).partition(|a| a.to_string_lossy().starts_with("--"));
+    let has = |name: &str| switches.iter().any(|s| s == name);
+    // Explorer starts the program once for each selected file.
+    let key = format!("{command}{}", switches.iter().map(|s| s.to_string_lossy()).collect::<String>());
+    let files = batch::gather(&key, files.into_iter().map(PathBuf::from).collect())?;
+    Some(match command.as_str() {
+        "add" => Launch::Add { files, now: has("--now") },
+        "test" => Launch::Test(files),
+        _ => {
+            let how = if has("--smart") { Where::Smart } else if has("--here") { Where::Here } else { Where::Ask };
+            Launch::Extract { archives: files, how }
+        }
+    })
+}
+
+fn main() {
+    let Some(launch) = launch(std::env::args_os().skip(1).collect()) else { return };
+    let settings = settings::Settings::load();
+    let solo = !matches!(launch, Launch::Browse(_));
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).unwrap_or_default();
+    let size = if solo { [640.0, 560.0] } else { settings.window.unwrap_or([980.0, 640.0]) };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("RustRAR")
+            .with_app_id("RustRAR")
+            .with_icon(icon)
+            .with_inner_size(size)
+            .with_min_inner_size(if solo { [420.0, 160.0] } else { [560.0, 360.0] })
+            .with_drag_and_drop(true),
+        centered: true,
+        ..Default::default()
+    };
+    let result = eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
+    if let Err(e) = result {
+        shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, rustrar.exe, still works."));
+        std::process::exit(1);
+    }
+}

@@ -180,10 +180,10 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// Whether a mask fits the path as typed, rather than the name it is stored under.
+    /// Whether a mask fits the path as typed, or the name it will be stored under.
     fn hit(&self, masks: &[String], path: &Path, root: &Path, is_dir: bool) -> bool {
         let text = |p: &Path| mask::normalize(&p.to_string_lossy());
-        let mut names = vec![text(path)];
+        let mut names = vec![text(path), self.name(path, root)];
         if path.is_absolute() {
             names.extend(path.strip_prefix(root).ok().map(text));
         } else if masks.iter().any(|m| Path::new(m).is_absolute()) {

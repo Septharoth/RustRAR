@@ -186,3 +186,37 @@ pub fn search(
     };
     archive.reader.read(wanted, &mut searcher, control)
 }
+
+/// Looks in a plain file. Returns the text around the first match.
+pub fn search_file(path: &std::path::Path, query: &Query, control: &Control) -> Result<Option<String>> {
+    use crate::error::PathContext;
+    let mut context = None;
+    let patterns = query.patterns()?;
+    let overlap = patterns.iter().map(|p| p.bytes.len()).max().unwrap_or(1) + 40;
+    let mut on_match = |m: Match| context = Some(m.context.trim().to_string());
+    let mut searcher = Searcher {
+        patterns,
+        fold: !query.case_sensitive && !query.hex,
+        overlap,
+        window: Vec::new(),
+        window_start: 0,
+        found: false,
+        on_match: &mut on_match,
+        on_error: &mut |_, _| {},
+        index: 0,
+        path: String::new(),
+        control,
+    };
+    let mut file = std::fs::File::open(path).at(path)?;
+    let mut buf = vec![0u8; 256 << 10];
+    while !searcher.found {
+        control.check()?;
+        let n = std::io::Read::read(&mut file, &mut buf).at(path)?;
+        if n == 0 {
+            break;
+        }
+        searcher.write(&buf[..n])?;
+    }
+    drop(searcher);
+    Ok(context)
+}
