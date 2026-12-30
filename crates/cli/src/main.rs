@@ -430,14 +430,10 @@ fn write_options(args: &Args, console: &Arc<Console>) -> Result<rustrar_core::wr
 }
 
 fn target_for(path: &Path, args: &Args) -> Result<Target> {
+    // Also with -af: a file named .rar is never written.
+    add::refuse_rar_name(path)?;
     if let Some(format) = args.format {
         return Ok(format);
-    }
-    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if extension == "rar" {
-        return Err(Error::unsupported(
-            "RustRAR opens and extracts RAR archives but doesn't create them. Use .7z or .zip",
-        ));
     }
     Ok(Target::from_path(path).unwrap_or(Target::SevenZip))
 }

@@ -177,3 +177,18 @@ fn a_folder_of_its_own_is_never_the_one_above() {
     assert!(!b.path("c.txt").exists(), "unpacked into the folder above");
     assert_eq!(b.read("in/archive/c.txt").as_deref(), Some("gamma"));
 }
+
+#[test]
+fn a_rar_archive_is_never_replaced_whatever_the_format() {
+    let b = Bench::new();
+    std::fs::copy(fixture("rar5.rar"), b.path("old.rar")).unwrap();
+    let before = std::fs::read(b.path("old.rar")).unwrap();
+    for line in ["a -afgz old.rar a.txt", "a -af7z old.rar a.txt", "a -af7z new.rar a.txt"] {
+        assert!(!b.run(line).status.success(), "{line}");
+    }
+    assert!(std::fs::read(b.path("old.rar")).unwrap() == before);
+    assert!(!b.path("new.rar").exists());
+    // Another file under the name is not replaced without a yes.
+    assert!(!b.run("a -afgz b.log a.txt").status.success());
+    assert_eq!(b.read("b.log").as_deref(), Some("beta"));
+}
