@@ -103,15 +103,27 @@ pub fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
-/// Makes a file writable so it can be replaced.
+/// Makes a file writable so it can be replaced. Never through a link: that would change the
+/// file it points to.
 pub fn clear_read_only(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut permissions = meta.permissions();
-        if permissions.readonly() {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut permissions = meta.permissions();
+    if permissions.readonly() {
+        // `set_readonly(false)` would make it writable for everybody on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
-            let _ = std::fs::set_permissions(path, permissions);
         }
+        let _ = std::fs::set_permissions(path, permissions);
     }
 }
 
@@ -215,5 +227,30 @@ pub fn symlink(target: &str, link: &Path, dir: bool) -> io::Result<()> {
     {
         let _ = dir;
         std::os::unix::fs::symlink(target, link)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn read_only_is_cleared_for_the_owner_only_and_never_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        clear_read_only(&file);
+        assert_eq!(mode(&file), 0o644);
+
+        let kept = dir.path().join("kept");
+        std::fs::write(&kept, "x").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        clear_read_only(&link);
+        assert_eq!(mode(&kept), 0o444);
     }
 }

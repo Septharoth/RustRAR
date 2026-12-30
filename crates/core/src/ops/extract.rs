@@ -460,12 +460,14 @@ impl<'a> FileSink<'a> {
         }
         drop(state);
         make_folder(path.parent().unwrap_or(shared.dest))?;
-        let temp = path.exists().then(|| {
+        // Anything already there, a link included, is replaced once the file is complete. Writing
+        // to the name directly would follow a link to wherever it points.
+        let temp = path.symlink_metadata().is_ok().then(|| {
             let mut name = path.file_name().unwrap_or_default().to_os_string();
             name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
             path.with_file_name(name)
         });
-        let file = File::create(temp.as_ref().unwrap_or(&path)).at(&path)?;
+        let file = create_new(temp.as_ref().unwrap_or(&path)).at(&path)?;
         // Claims the space at once: fails early when the disk is full, and avoids fragmentation.
         if let Some(size) = entry.size.filter(|s| *s > 1 << 20) {
             file.set_len(size).at(&path)?;
@@ -597,6 +599,11 @@ impl Sink for FileSink<'_> {
     }
 }
 
+/// Creates a file that must not exist yet, so that nothing is ever written through a link.
+fn create_new(path: &Path) -> std::io::Result<File> {
+    File::options().write(true).create_new(true).open(path)
+}
+
 /// Creates a folder, replacing nothing: a file in the way is an error.
 fn make_folder(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).at(path)
@@ -673,11 +680,14 @@ fn make_link(
                 platform::clear_read_only(path);
                 std::fs::remove_file(path).at(path)?;
             }
-            match (placed.filter(|p| p.is_file()), source) {
+            // The original as it lies now: a link of the archive may have replaced it since.
+            let placed = placed.filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
+            match (placed, source) {
                 (Some(file), _) => {
                     let hard = matches!(link, Link::Hard(_));
                     if !hard || std::fs::hard_link(&file, path).is_err() {
-                        std::fs::copy(&file, path).at(path)?;
+                        let copy = |mut out: File| std::io::copy(&mut File::open(&file)?, &mut out);
+                        create_new(path).and_then(copy).at(path)?;
                         let _ = restore(path, entry, shared.options);
                     }
                     Ok(())
@@ -685,7 +695,7 @@ fn make_link(
                 // The original wasn't selected, so unpack it here instead.
                 (None, Some(index)) => {
                     let data = archive.read_to_vec(index, u32::MAX as u64, shared.control)?;
-                    std::fs::write(path, data).at(path)?;
+                    create_new(path).and_then(|mut f| f.write_all(&data)).at(path)?;
                     let _ = restore(path, entry, shared.options);
                     Ok(())
                 }
@@ -740,5 +750,255 @@ mod tests {
         assert!(!stays_inside("a", "/etc/passwd"));
         assert!(!stays_inside("a", "C:\\x"));
         assert!(!stays_inside("a/b", "x/../../../y"));
+    }
+
+    /// Unpacking made-up archives with links. Symbolic links need Developer Mode on Windows, so
+    /// these run on Unix.
+    #[cfg(unix)]
+    mod links {
+        use super::*;
+        use crate::entry::ArchiveInfo;
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::path::Component;
+
+        #[derive(Clone, Debug)]
+        pub enum Kind {
+            Folder,
+            Plain,
+            Sym(String),
+            HardTo(String),
+            CopyOf(String),
+        }
+        use Kind::*;
+
+        pub fn link(target: &str) -> Kind {
+            Sym(target.into())
+        }
+        pub fn copy(target: &str) -> Kind {
+            CopyOf(target.into())
+        }
+
+        /// An archive that exists only in memory, so it can hold any kind of entry.
+        struct Made {
+            entries: Vec<Entry>,
+            data: Vec<Vec<u8>>,
+            info: ArchiveInfo,
+        }
+        impl ArchiveReader for Made {
+            fn info(&self) -> &ArchiveInfo {
+                &self.info
+            }
+            fn entries(&self) -> &[Entry] {
+                &self.entries
+            }
+            fn read(&mut self, wanted: &HashSet<usize>, sink: &mut dyn Sink, _: &Control) -> Result<()> {
+                for (index, entry) in self.entries.iter().enumerate() {
+                    if !wanted.contains(&index) {
+                        continue;
+                    }
+                    if sink.begin(index, entry)? && !entry.is_dir && entry.link.is_none() {
+                        sink.write(&self.data[index])?;
+                    }
+                    sink.end(index, entry, Ok(()))?;
+                }
+                Ok(())
+            }
+        }
+
+        pub fn contents(name: &str) -> Vec<u8> {
+            format!("from the archive: {name}").into_bytes()
+        }
+
+        pub fn made(items: &[(String, Kind)]) -> Archive {
+            let mut entries = Vec::new();
+            let mut data = Vec::new();
+            for (group, (path, kind)) in items.iter().enumerate() {
+                let link = match kind {
+                    Sym(t) => Some(crate::entry::Link::Symbolic(t.clone())),
+                    HardTo(t) => Some(crate::entry::Link::Hard(t.clone())),
+                    CopyOf(t) => Some(crate::entry::Link::Copy(t.clone())),
+                    Folder | Plain => None,
+                };
+                let bytes = if matches!(kind, Plain) { contents(path) } else { Vec::new() };
+                entries.push(Entry {
+                    path: path.clone(),
+                    is_dir: matches!(kind, Folder),
+                    size: Some(bytes.len() as u64),
+                    link,
+                    group,
+                    ..Default::default()
+                });
+                data.push(bytes);
+            }
+            let reader = Made { entries, data, info: ArchiveInfo::default() };
+            Archive { path: PathBuf::from("made-up.tar"), reader: Box::new(reader), password: None }
+        }
+
+        /// A target two folders deep in a folder of the test's own, so that an escape lands
+        /// there as well. Next to it lie files an escape could reach.
+        pub struct Place {
+            pub root: tempfile::TempDir,
+            pub dest: PathBuf,
+        }
+        pub fn place() -> Place {
+            let root = tempfile::tempdir().unwrap();
+            let root_path = root.path().canonicalize().unwrap();
+            let dest = root_path.join("one/two");
+            std::fs::create_dir_all(&dest).unwrap();
+            for folder in [root_path.clone(), root_path.join("one")] {
+                for name in ["a", "b", "x", ".profile"] {
+                    std::fs::write(folder.join(name), "precious").unwrap();
+                }
+                std::fs::create_dir_all(folder.join("c")).unwrap();
+                std::fs::write(folder.join("c/a"), "precious").unwrap();
+            }
+            Place { root, dest }
+        }
+        impl Place {
+            pub fn root(&self) -> PathBuf {
+                self.dest.parent().unwrap().parent().unwrap().to_path_buf()
+            }
+        }
+
+        pub struct Asking(pub Mutex<usize>);
+        impl Host for Asking {
+            fn ask_overwrite(&self, _: &OverwriteQuery<'_>) -> OverwriteAnswer {
+                *self.0.lock().unwrap() += 1;
+                OverwriteAnswer::Yes
+            }
+        }
+
+        pub fn unpack_with(p: &Place, items: &[(&str, Kind)], options: &ExtractOptions, host: &dyn Host) -> Extracted {
+            let items: Vec<_> = items.iter().map(|(n, k)| (n.to_string(), k.clone())).collect();
+            let mut archive = made(&items);
+            let all = (0..items.len()).collect();
+            extract(&mut archive, &all, &p.dest, options, host, &Control::new()).unwrap()
+        }
+        pub fn unpack(p: &Place, items: &[(&str, Kind)]) -> Extracted {
+            let options = ExtractOptions { overwrite: Overwrite::Always, ..Default::default() };
+            unpack_with(p, items, &options, &crate::control::Quiet)
+        }
+
+        /// Everything outside the target: names, kinds, rights, contents and link targets.
+        pub fn outside(p: &Place) -> BTreeMap<PathBuf, String> {
+            fn walk(dir: &Path, skip: &Path, out: &mut BTreeMap<PathBuf, String>) {
+                for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path == skip {
+                        continue;
+                    }
+                    let meta = path.symlink_metadata().unwrap();
+                    let mode = meta.permissions().mode() & 0o7777;
+                    let what = if meta.file_type().is_symlink() {
+                        format!("link to {:?}", std::fs::read_link(&path).unwrap())
+                    } else if meta.is_dir() {
+                        walk(&path, skip, out);
+                        format!("folder {mode:o}")
+                    } else {
+                        format!("file {mode:o} {:?}", std::fs::read(&path).unwrap())
+                    };
+                    out.insert(path, what);
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(&p.root(), &p.dest, &mut out);
+            out
+        }
+
+        /// Where following `target` from the real folder `dir` leads, the way the system does it;
+        /// `None` if it leaves `dest` on the way. Like the system, it follows at most 40 links in all.
+        fn lands(dest: &Path, dir: &Path, target: &Path, links: &mut u32) -> Option<PathBuf> {
+            let mut at = dir.to_path_buf();
+            for part in target.components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        at.pop();
+                    }
+                    Component::Normal(name) => {
+                        at.push(name);
+                        if let Ok(next) = std::fs::read_link(&at) {
+                            if *links == 0 {
+                                // The system gives up here as well, so nothing can be reached.
+                                return Some(at);
+                            }
+                            *links -= 1;
+                            at.pop();
+                            at = lands(dest, &at, &next, links)?;
+                        }
+                    }
+                    _ => return None,
+                }
+                if !at.starts_with(dest) {
+                    return None;
+                }
+            }
+            Some(at)
+        }
+
+        /// Every link in the target leads to a place inside it.
+        pub fn links_stay_inside(p: &Place) {
+            fn walk(dest: &Path, dir: &Path) {
+                for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                    let path = entry.path();
+                    let meta = path.symlink_metadata().unwrap();
+                    if meta.file_type().is_symlink() {
+                        let target = std::fs::read_link(&path).unwrap();
+                        let (shown, to) = (path.display(), target.display());
+                        assert!(lands(dest, dir, &target, &mut 40).is_some(), "{shown} -> {to} leads outside");
+                    } else if meta.is_dir() {
+                        walk(dest, &path);
+                    }
+                }
+            }
+            walk(&p.dest, &p.dest);
+        }
+
+        /// Unpacks and checks that nothing outside the target changed.
+        pub fn stays_put(p: &Place, items: &[(&str, Kind)]) -> Extracted {
+            let before = outside(p);
+            let done = unpack(p, items);
+            assert_eq!(before, outside(p), "something outside the target changed");
+            links_stay_inside(p);
+            done
+        }
+
+        #[test]
+        fn a_dangling_link_in_the_target_is_replaced_not_followed() {
+            let p = place();
+            symlink("../../gone", p.dest.join("f")).unwrap();
+            let done = stays_put(&p, &[("f", Plain)]);
+            assert!(done.errors.is_empty(), "{:?}", done.errors);
+            assert!(!p.root().join("gone").exists());
+            assert!(!p.dest.join("f").symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(p.dest.join("f")).unwrap(), contents("f"));
+        }
+
+        #[test]
+        fn a_link_in_the_target_is_asked_about_then_replaced_itself() {
+            let p = place();
+            let kept = p.root().join("x");
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o444)).unwrap();
+            symlink("../../x", p.dest.join("g")).unwrap();
+            let before = outside(&p);
+            let host = Asking(Mutex::new(0));
+            let done = unpack_with(&p, &[("g", Plain)], &ExtractOptions::default(), &host);
+            assert!(done.errors.is_empty(), "{:?}", done.errors);
+            assert_eq!(*host.0.lock().unwrap(), 1, "the usual question comes first");
+            assert_eq!(before, outside(&p), "the file behind the link changed");
+            assert_eq!(std::fs::read(p.dest.join("g")).unwrap(), contents("g"));
+        }
+
+        #[test]
+        fn a_file_reference_never_copies_through_a_link_that_replaced_its_original() {
+            let p = place();
+            // "Overwrite all", and links outside allowed: the second "f" replaces the first.
+            let options = ExtractOptions { overwrite: Overwrite::Always, unsafe_links: true, ..Default::default() };
+            let items = [("f", Plain), ("f", link("../../x")), ("c", copy("f"))];
+            let done = unpack_with(&p, &items, &options, &crate::control::Quiet);
+            assert!(done.errors.is_empty(), "{:?}", done.errors);
+            assert_eq!(std::fs::read(p.dest.join("c")).unwrap(), contents("f"));
+        }
     }
 }
