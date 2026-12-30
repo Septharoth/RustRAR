@@ -1,7 +1,9 @@
 #!/bin/sh
 # Builds RustRAR for Linux and puts a .tar.gz in dist/ that installs for one user without root
 # (install.sh inside). Usage: tools/package.sh [target], for example aarch64-unknown-linux-gnu.
-# The programs run on systems with the same or a newer C library than the one they were built on.
+# The programs run on systems with the same or a newer C library than the one they were linked
+# against. The build stops if that is newer than glibc 2.35 (Ubuntu 22.04, Linux Mint 21); set
+# MAX_GLIBC to change the limit.
 set -eu
 cd "$(dirname "$0")/.."
 target=${1:-$(rustc -vV | sed -n 's/^host: //p')}
@@ -26,6 +28,32 @@ for exe in "$stage"/bin/*; do
         echo "$exe contains the path of your home folder" >&2
         exit 1
     fi
+done
+# Linking on a newer system raises the glibc the programs need without anyone noticing.
+max=${MAX_GLIBC:-2.35}
+case $arch in
+    x86_64) machine='X86-64' ;;
+    aarch64) machine='AArch64' ;;
+    *) echo "unknown architecture $arch" >&2; exit 1 ;;
+esac
+for exe in "$stage"/bin/*; do
+    readelf -h "$exe" | grep -q "Machine:.*$machine" || { echo "$exe is not built for $arch" >&2; exit 1; }
+    needs=$(readelf -V -W "$exe") || { echo "readelf can't read $exe" >&2; exit 1; }
+    versions=$(printf '%s\n' "$needs" | grep -o 'Name: GLIBC_[A-Z0-9_.]*' | sed 's/^Name: //' | sort -u)
+    if [ -z "$versions" ]; then
+        echo "$exe asks for no glibc version, which can't be right for a dynamic program" >&2
+        exit 1
+    fi
+    if printf '%s\n' "$versions" | grep -qv '^GLIBC_[0-9][0-9.]*$'; then
+        echo "$exe needs $(printf '%s\n' "$versions" | grep -v '^GLIBC_[0-9][0-9.]*$' | tr '\n' ' ')(only numbered versions are allowed)" >&2
+        exit 1
+    fi
+    need=$(printf '%s\n' "$versions" | sed 's/^GLIBC_//' | sort -V | tail -n 1)
+    if [ "$(printf '%s\n%s\n' "$need" "$max" | sort -V | tail -n 1)" != "$max" ]; then
+        echo "$exe needs glibc $need, newer than $max. Build on an older system, or set MAX_GLIBC=$need." >&2
+        exit 1
+    fi
+    echo "$(basename "$exe") needs glibc $need"
 done
 cp -R tools/linux/. "$stage/"
 cp crates/gui/assets/logo.png "$stage/icons/rustrar.png"
