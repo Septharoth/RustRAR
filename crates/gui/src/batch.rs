@@ -9,7 +9,8 @@ const QUIET: Duration = Duration::from_millis(350);
 
 /// Returns all files, or `None` if another process takes care of them.
 pub fn gather(key: &str, files: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
-    let user = std::env::temp_dir().join("RustRAR");
+    // Without a private folder, each process does its own files.
+    let Ok(user) = rustrar_core::platform::private_temp() else { return Some(files) };
     gather_in(&user.join(format!("batch-{key}")), files)
 }
 

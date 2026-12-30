@@ -261,7 +261,9 @@ fn rewrite(
         })?;
         let stub = source.read_at(0, archive.info().sfx_size as usize)?;
         let path = std::env::temp_dir().join(format!("rustrar-{:08x}.sfx.tmp", rand::random::<u32>()));
-        std::fs::write(&path, stub).at(&path)?;
+        // Never over something that is already there, such as a link planted in a shared folder.
+        let made = std::fs::File::options().write(true).create_new(true).open(&path);
+        made.and_then(|mut f| std::io::Write::write_all(&mut f, &stub)).at(&path)?;
         options.sfx = Some(write::Sfx { module: path.clone(), config });
         module = Some(path);
     }

@@ -296,7 +296,10 @@ impl App {
         let base = match &self.temp {
             Some(t) => t.clone(),
             None => {
-                let parent = self.settings.temp_folder.clone().unwrap_or_else(|| std::env::temp_dir().join("RustRAR"));
+                let parent = match self.settings.temp_folder.clone() {
+                    Some(folder) => folder,
+                    None => rustrar_core::platform::private_temp()?,
+                };
                 let own = parent.join(format!("view-{:016x}", rand::random::<u64>()));
                 std::fs::create_dir_all(&own)?;
                 self.temp = Some(own.clone());
@@ -1633,7 +1636,8 @@ fn fonts(ctx: &egui::Context) {
 /// Files unpacked for viewing by windows that crashed.
 fn clean_old_temp() {
     let old = Duration::from_secs(2 * 24 * 3600);
-    for entry in std::fs::read_dir(std::env::temp_dir().join("RustRAR")).into_iter().flatten().flatten() {
+    let Ok(folder) = rustrar_core::platform::private_temp() else { return };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if entry.file_name().to_string_lossy().starts_with("view-") && age.is_some_and(|a| a > old) {
             let _ = std::fs::remove_dir_all(entry.path());

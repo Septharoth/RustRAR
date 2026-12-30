@@ -207,6 +207,39 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
 }
 
+/// RustRAR's own folder for temporary files, which only this user can enter. On Unix the
+/// temporary folder is shared by all users, so this one is made with rights 0700 and checked.
+pub fn private_temp() -> io::Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no preconditions and can't fail.
+        let uid = unsafe { libc::getuid() };
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        let folder = match runtime.filter(|p| p.is_absolute() && p.is_dir()) {
+            Some(base) => base.join("RustRAR"),
+            None => std::env::temp_dir().join(format!("RustRAR-{uid}")),
+        };
+        private_folder(folder, uid)
+    }
+    #[cfg(not(unix))]
+    Ok(std::env::temp_dir().join("RustRAR"))
+}
+
+/// Makes `folder` with rights 0700, or accepts it if it is already exactly that.
+#[cfg(unix)]
+fn private_folder(folder: std::path::PathBuf, uid: u32) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(&folder)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other(format!("{} isn't a private folder of this user", folder.display())));
+    }
+    Ok(folder)
+}
+
 /// Moves a finished file over the old one in a single step.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     clear_read_only(to);
@@ -234,6 +267,23 @@ pub fn symlink(target: &str, link: &Path, dir: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_temporary_folder_is_private() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let uid = std::fs::metadata(dir.path()).unwrap().uid();
+        let made = private_folder(dir.path().join("mine"), uid).unwrap();
+        assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(private_folder(made.clone(), uid).is_ok(), "accepted again");
+        let open = dir.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_folder(open, uid).is_err(), "a folder others can enter");
+        std::os::unix::fs::symlink(&made, dir.path().join("link")).unwrap();
+        assert!(private_folder(dir.path().join("link"), uid).is_err(), "a link");
+        assert!(private_folder(dir.path().join("other"), uid + 1).is_err(), "someone else's");
+    }
 
     #[test]
     fn read_only_is_cleared_for_the_owner_only_and_never_through_links() {
