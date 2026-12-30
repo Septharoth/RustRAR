@@ -22,7 +22,8 @@ pub fn safe_relative(path: &str) -> Option<PathBuf> {
 
 pub fn safe_component(part: &str) -> String {
     if !cfg!(windows) {
-        return part.replace('\0', "_");
+        // A typed name may hold `/`; archived names are split there before.
+        return part.replace(['\0', '/'], "_");
     }
     let mut name: String = part
         .chars()
@@ -173,6 +174,11 @@ mod tests {
         assert_eq!(safe_relative("C:\\Windows\\x"), Some(PathBuf::from("Windows").join("x")));
         assert_eq!(safe_relative("..\\.."), None);
         assert_eq!(safe_relative("a/./b//c"), Some(PathBuf::from("a").join("b").join("c")));
+    }
+    #[test]
+    fn a_typed_name_stays_in_its_folder() {
+        assert!(!safe_component("../x").contains('/'));
+        assert!(!safe_component("a/b").contains('/'));
     }
     #[cfg(windows)]
     #[test]
