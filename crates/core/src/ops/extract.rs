@@ -75,6 +75,8 @@ pub struct ExtractOptions {
     pub case: NameCase,
     /// 0 for automatic.
     pub threads: usize,
+    /// Names that aren't UTF-8 come out byte for byte. Off, they come out in their readable form.
+    pub exact_names: bool,
 }
 
 impl Default for ExtractOptions {
@@ -94,6 +96,7 @@ impl Default for ExtractOptions {
             web_mark: true,
             case: NameCase::Keep,
             threads: 0,
+            exact_names: true,
         }
     }
 }
@@ -302,7 +305,7 @@ impl Shared<'_> {
     /// Where an entry goes, before checking what is already there.
     fn target(&self, entry: &Entry) -> Option<PathBuf> {
         #[cfg(unix)]
-        if let Some(raw) = &entry.raw_path {
+        if let Some(raw) = entry.raw_path.as_ref().filter(|_| self.options.exact_names) {
             return self.raw_target(entry, raw);
         }
         let mut path = entry.path.as_str();

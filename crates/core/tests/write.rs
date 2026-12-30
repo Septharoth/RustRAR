@@ -521,6 +521,15 @@ fn names_that_are_not_utf8() {
     let files = files_in(&s.src);
     assert!(files.iter().all(|f| !f.name.contains(char::REPLACEMENT_CHARACTER)), "{files:?}");
     assert!(files.iter().any(|f| f.name == "good.txt"));
+    // Converting keeps every file, under its readable name, which is all ZIP and 7Z can hold.
+    let zip = s.path("odd.zip");
+    let options = AddOptions { write: to(Target::Zip), ..Default::default() };
+    let (added, lost) = convert(&path, &zip, None, &options, false, &Quiet, &Control::new()).unwrap();
+    assert_eq!(lost, 0);
+    let converted = read::open(&zip, None, &Quiet).unwrap();
+    let names: Vec<&str> = converted.entries().iter().filter(|e| !e.is_dir).map(|e| e.path.as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?} ({} added)", added.added);
+    assert!(names.iter().all(|n| !n.contains(char::REPLACEMENT_CHARACTER)), "{names:?}");
 }
 
 #[cfg(unix)]
@@ -618,4 +627,29 @@ fn changing_an_archive_keeps_its_rights_and_its_link() {
     let fresh = s.create("fresh.zip", to(Target::Zip));
     let usual = std::fs::metadata(s.src.join("more.txt")).unwrap().permissions().mode() & 0o777;
     assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, usual);
+}
+
+#[cfg(unix)]
+#[test]
+fn converting_keeps_links_that_may_not_be_unpacked() {
+    let s = setup(&Tree::new());
+    let path = s.path("links.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(5);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, "file.txt", &b"hello"[..]).unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    tar.append_link(&mut header, "absolute", "/usr/share/doc").unwrap();
+    tar.into_inner().unwrap();
+    let out = s.path("links.zip");
+    let options = AddOptions { write: to(Target::Zip), ..Default::default() };
+    let (_, lost) = convert(&path, &out, None, &options, false, &Quiet, &Control::new()).unwrap();
+    assert_eq!(lost, 0);
+    let archive = read::open(&out, None, &Quiet).unwrap();
+    let link = archive.entries().iter().find(|e| e.path == "absolute").expect("the link is in the new archive");
+    assert!(matches!(&link.link, Some(rustrar_core::Link::Symbolic(t)) if t == "/usr/share/doc"), "{:?}", link.link);
+    assert!(archive.entries().iter().any(|e| e.path == "file.txt"));
 }
