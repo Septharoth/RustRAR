@@ -160,7 +160,7 @@ mod windows {
         }
     }
 
-    fn set_value(key: &str, name: &str, value: &str) -> bool {
+    pub(super) fn set_value(key: &str, name: &str, value: &str) -> bool {
         let (key, name, value) = (wide(OsStr::new(key)), wide(OsStr::new(name)), wide(OsStr::new(value)));
         // SAFETY: zero-terminated strings, and the size in bytes of the value.
         unsafe {
@@ -174,7 +174,7 @@ mod windows {
             ) == 0
         }
     }
-    fn get_value(key: &str, name: &str) -> Option<String> {
+    pub(super) fn get_value(key: &str, name: &str) -> Option<String> {
         let (key, name) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
         let mut buf = [0u16; 1024];
         let mut size = size_of_val(&buf) as u32;
@@ -211,7 +211,7 @@ mod windows {
     ];
     const FILE_VERBS: [(&str, &str, &str); 2] = [
         ("RustRAR.Add", "Add to archive...", "add \"%1\""),
-        ("RustRAR.AddNow", "Compress to 7z", "add --now \"%1\""),
+        ("RustRAR.AddNow", "Add to archive without asking", "add --now \"%1\""),
     ];
 
     pub fn is_associated(extension: &str) -> bool {
@@ -270,6 +270,8 @@ mod windows {
                 if on {
                     ok &= set_value(&key, "", title)
                         && set_value(&key, "Icon", &format!("\"{exe}\",0"))
+                        // Without this the entry is missing when more than 15 files are selected.
+                        && set_value(&key, "MultiSelectModel", "Player")
                         && set_value(&format!(r"{key}\command"), "", &format!("\"{exe}\" {arguments}"));
                 } else {
                     delete_key(&key);
@@ -348,6 +350,35 @@ pub const EXTENSIONS: [&str; 22] = [
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// Runs against a key of its own instead of the user's settings.
+    #[test]
+    fn registration_can_be_undone() {
+        use windows_sys::Win32::System::Registry::*;
+        let name: Vec<u16> = format!("Software\\RustRAR-test-{}\0", std::process::id()).encode_utf16().collect();
+        // SAFETY: the key is created before use, and the redirection ends before it is deleted.
+        unsafe {
+            let mut key = std::ptr::null_mut();
+            assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, name.as_ptr(), &mut key), 0);
+            assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, key), 0);
+            let result = std::panic::catch_unwind(|| {
+                assert!(!super::is_associated("zip") && !super::has_context_menu());
+                assert!(super::set_value(r"Software\Classes\.zip", "", "Other.Program"));
+                assert!(super::associate("zip", true) && super::associate("zip", true) && super::associate("7z", true));
+                assert!(super::is_associated("zip") && super::is_associated("7z"));
+                assert!(super::set_context_menu(true) && super::has_context_menu());
+                super::associate("zip", false);
+                super::associate("7z", false);
+                super::set_context_menu(false);
+                assert_eq!(super::get_value(r"Software\Classes\.zip", "").as_deref(), Some("Other.Program"));
+                assert_eq!(super::get_value(r"Software\Classes\.7z", ""), None);
+                assert!(!super::has_context_menu());
+            });
+            RegOverridePredefKey(HKEY_CURRENT_USER, std::ptr::null_mut());
+            RegCloseKey(key);
+            RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr());
+            result.unwrap();
+        }
+    }
     #[test]
     fn passwords_survive_encryption() {
         let secret = super::protect("pässword").unwrap();

@@ -456,6 +456,114 @@ impl App {
         });
     }
 
+    /// Unpacks what is selected to a temporary folder while a drag waits. Returns the folder.
+    pub fn unpack_for(&mut self, folder: &Path) -> bool {
+        let wanted = self.browser.chosen_entries();
+        let inner = self.browser.inner().to_string();
+        let Some(handle) = self.current() else { return false };
+        let control = std::sync::Arc::new(Control::new());
+        let worker = {
+            let (control, folder) = (control.clone(), folder.to_path_buf());
+            std::thread::spawn(move || {
+                let mut archive = handle.open(&rustrar_core::Quiet)?;
+                let options = ops::extract::ExtractOptions { strip_prefix: inner, ..Default::default() };
+                let done = ops::extract::extract(&mut archive, &wanted, &folder, &options, &rustrar_core::Quiet, &control)?;
+                Ok::<_, Error>((archive, errors(done.errors)))
+            })
+        };
+        let mut progress = None;
+        let start = std::time::Instant::now();
+        while !worker.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if start.elapsed().as_millis() < 500 {
+                continue;
+            }
+            use std::sync::atomic::Ordering::Relaxed;
+            let window = progress.get_or_insert_with(|| crate::transfer::Progress::new("Extracting"));
+            if !window.update(&control.current(), control.done_bytes.load(Relaxed), control.total_bytes.load(Relaxed)) {
+                control.cancel();
+            }
+        }
+        match worker.join() {
+            Ok(Ok((archive, problems))) => {
+                if let Some(a) = &mut self.browser.archive {
+                    a.reader = Some(archive);
+                }
+                if !problems.is_empty() {
+                    self.report("Extracting", "Some files could not be extracted", problems);
+                    return false;
+                }
+                true
+            }
+            Ok(Err(Error::Cancelled)) => false,
+            Ok(Err(e)) => {
+                if let Some(a) = self.browser.archive.as_mut().filter(|_| e.is_password()) {
+                    a.set_password(None);
+                }
+                self.fail("Extracting", &e.to_string());
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Where the selected files are, or will be once `unpack_for` has run for this folder.
+    pub fn chosen_paths(&self, folder: &Path) -> Vec<PathBuf> {
+        let chosen = self.browser.chosen();
+        let names = chosen.iter().filter(|r| !r.is_up);
+        if self.browser.in_archive() {
+            names.filter_map(|r| names::safe_relative(&r.name)).map(|n| folder.join(n)).collect()
+        } else {
+            names.map(|r| r.path.clone().into()).collect()
+        }
+    }
+
+    /// Nothing can be asked during a drag.
+    fn lacks_password(&mut self) -> bool {
+        let lacks = self.browser.in_archive()
+            && self.browser.archive.as_ref().is_some_and(|a| a.password.is_none() && a.entries.iter().any(|e| e.encrypted));
+        if lacks {
+            self.ask_archive_password();
+        }
+        lacks
+    }
+
+    pub fn drag_out(&mut self) {
+        if self.lacks_password() {
+            return;
+        }
+        if !self.browser.in_archive() {
+            let paths = self.chosen_paths(Path::new(""));
+            crate::transfer::drag(&paths, true, || true);
+            return self.refresh();
+        }
+        let folder = match self.temp_folder() {
+            Ok(f) => f,
+            Err(e) => return self.fail("Can't create a temporary folder", &e.to_string()),
+        };
+        let paths = self.chosen_paths(&folder);
+        crate::transfer::drag(&paths, false, || self.unpack_for(&folder));
+    }
+
+    pub fn copy_files(&mut self) {
+        if self.lacks_password() {
+            return;
+        }
+        let mut folder = PathBuf::new();
+        if self.browser.in_archive() {
+            folder = match self.temp_folder() {
+                Ok(f) => f,
+                Err(e) => return self.fail("Can't create a temporary folder", &e.to_string()),
+            };
+            if !self.unpack_for(&folder) {
+                return;
+            }
+        }
+        let paths = self.chosen_paths(&folder);
+        let text = if crate::transfer::copy(&paths) { "Copied. Paste the files where you need them" } else { "The clipboard is not available" };
+        self.say(text);
+    }
+
     /// Unpacks one file to a temporary folder to show or open it.
     pub fn start_view(&mut self, ctx: &egui::Context, name: String, viewer: bool) {
         // Programs and pages need the files around them.

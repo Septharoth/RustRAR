@@ -858,24 +858,36 @@ impl Dialog for Input {
 /// The password used for whatever is opened or created until the program ends.
 #[derive(Default)]
 pub struct SessionPassword {
+    archive: bool,
     password: String,
     again: String,
     show: bool,
     started: bool,
 }
+impl SessionPassword {
+    pub fn for_archive() -> Self {
+        SessionPassword { archive: true, ..Default::default() }
+    }
+}
 impl Dialog for SessionPassword {
     fn title(&self) -> String {
-        "Set default password".into()
+        if self.archive { "Enter password".into() } else { "Set default password".into() }
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut Settings) -> Step {
-        ui.label("Used for archives you open and create, until RustRAR is closed. Leave it empty for none.");
+        let text = "Used for archives you open and create, until RustRAR is closed. Leave it empty for none.";
+        ui.label(if self.archive { "These files are encrypted. Enter the password, then try again." } else { text });
         let focus = !std::mem::replace(&mut self.started, true);
-        password_fields(ui, &mut self.password, Some(&mut self.again), &mut self.show, focus);
-        let same = self.show || self.password == self.again;
+        let again = Some(&mut self.again).filter(|_| !self.archive);
+        password_fields(ui, &mut self.password, again, &mut self.show, focus);
+        let same = self.show || self.archive || self.password == self.again;
         match buttons(ui, "OK", same) {
             Some(true) => {
                 let password = Some(self.password.clone()).filter(|p| !p.is_empty());
-                act(move |app, _| app.password = password)
+                let archive = self.archive;
+                act(move |app, _| match &mut app.browser.archive {
+                    Some(a) if archive => a.set_password(password),
+                    _ => app.password = password,
+                })
             }
             Some(false) => Step::Close,
             None => Step::Stay,

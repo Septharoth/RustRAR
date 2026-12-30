@@ -51,6 +51,7 @@ pub struct App {
     was_focused: bool,
     solo_size: Vec2,
     closing: bool,
+    paste_held: bool,
     /// The open archive is being read again rather than opened.
     reload: bool,
     /// Folder and file to show once an archive is open.
@@ -92,6 +93,8 @@ pub enum Command {
     Forward,
     NewFolder,
     CopyNames,
+    CopyFiles,
+    Paste,
     Filter,
     About,
     Exit,
@@ -104,7 +107,9 @@ const SHORTCUTS: &[(Command, Modifiers, Key)] = &[
     (Command::Password, CTRL, Key::P),
     (Command::SelectAll, CTRL, Key::A),
     (Command::AddFavorite, CTRL, Key::D),
-    (Command::CopyNames, CTRL, Key::C),
+    (Command::CopyFiles, CTRL, Key::C),
+    (Command::CopyNames, Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C),
+    (Command::Paste, CTRL, Key::V),
     (Command::Filter, CTRL, Key::F),
     (Command::Settings, CTRL, Key::S),
     (Command::Add, ALT, Key::A),
@@ -136,7 +141,7 @@ const SHORTCUTS: &[(Command, Modifiers, Key)] = &[
 const MENU: &[Command] = &[
     Command::Add, Command::ExtractTo, Command::ExtractNow, Command::Test, Command::Info, Command::Convert,
     Command::Repair, Command::Protect, Command::View, Command::ViewInside, Command::Rename, Command::Delete,
-    Command::CopyNames, Command::Comment, Command::Sfx, Command::NewFolder, Command::AddFavorite,
+    Command::CopyNames, Command::CopyFiles, Command::Paste, Command::Comment, Command::Sfx, Command::NewFolder, Command::AddFavorite,
 ];
 
 impl App {
@@ -166,6 +171,7 @@ impl App {
             was_focused: true,
             solo_size: Vec2::ZERO,
             closing: false,
+            paste_held: false,
             reload: false,
             go_to: None,
             settings,
@@ -262,7 +268,7 @@ impl App {
         self.browser.go(place, self.settings.show_hidden);
         self.address = None;
     }
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         self.tree.clear();
         self.browser.refresh(self.settings.show_hidden);
     }
@@ -271,7 +277,16 @@ impl App {
         self.dialogs.push(Box::new(Message { title: title.into(), text: text.into(), lines: Vec::new() }));
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub fn report(&mut self, title: &str, text: &str, lines: Vec<String>) {
+        self.dialogs.push(Box::new(Message { title: title.into(), text: text.into(), lines }));
+    }
+
+    /// For the archive in the window, so that later commands needn't ask.
+    pub fn ask_archive_password(&mut self) {
+        self.dialogs.push(Box::new(dialogs::SessionPassword::for_archive()));
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
     }
 
@@ -396,7 +411,8 @@ impl App {
             Command::Repair | Command::Protect => inside || some,
             Command::View | Command::Rename => self.browser.selected.len() == 1,
             Command::ViewInside => self.browser.selected.len() == 1,
-            Command::Delete | Command::CopyNames => some,
+            Command::Delete | Command::CopyNames | Command::CopyFiles => some,
+            Command::Paste => files,
             Command::Comment | Command::Sfx => inside,
             Command::NewFolder => files && !inside,
             Command::Up => files,
@@ -600,6 +616,15 @@ impl App {
                 let names: Vec<String> = self.browser.chosen().iter().map(|r| r.path.clone()).collect();
                 self.say(format!("Copied {} names", names.len()));
                 ctx.copy_text(names.join("\r\n"));
+            }
+            Command::CopyFiles => self.copy_files(),
+            Command::Paste => {
+                let files = crate::transfer::paste();
+                if files.is_empty() {
+                    return self.say("There are no files on the clipboard");
+                }
+                let archive = self.browser.archive.as_ref().filter(|_| self.browser.in_archive()).map(|a| a.path.clone());
+                self.ask_add(files, archive);
             }
             Command::Filter => {
                 self.show_filter = !self.show_filter;
@@ -869,6 +894,8 @@ impl App {
                 item(ui, "New folder...", Command::NewFolder);
                 ui.separator();
                 item(ui, "Set default password...", Command::Password);
+                item(ui, "Copy files", Command::CopyFiles);
+                item(ui, "Paste files", Command::Paste);
                 item(ui, "Copy full names", Command::CopyNames);
                 ui.separator();
                 item(ui, "Select all", Command::SelectAll);
@@ -1096,6 +1123,7 @@ impl App {
         let mut chosen = None;
         let mut sort = None;
         let mut click = None;
+        let mut drag = false;
         let mut open = None;
         let ctx = ui.ctx().clone();
         let modifiers = ui.input(|i| i.modifiers);
@@ -1104,7 +1132,7 @@ impl App {
         let mut table = TableBuilder::new(ui)
             .id_salt((inside, computer))
             .striped(true)
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
             .auto_shrink([false, false]);
         for (i, (_, _, width)) in columns.iter().enumerate() {
@@ -1179,6 +1207,12 @@ impl App {
                         });
                     }
                     let response = table_row.response();
+                    if response.drag_started_by(egui::PointerButton::Primary) && !row.is_up {
+                        drag = true;
+                        if !self.browser.selected.contains(&row.name) {
+                            click = Some((i, false, false));
+                        }
+                    }
                     if response.double_clicked() {
                         open = Some(i);
                     } else if response.clicked() {
@@ -1198,6 +1232,9 @@ impl App {
         if let Some((i, control, shift)) = click {
             self.browser.click(i, control, shift);
             ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+        }
+        if drag && !computer {
+            self.drag_out();
         }
         if open.is_some() {
             self.activate(&ctx, open);
@@ -1236,6 +1273,7 @@ impl App {
         ui.separator();
         item(ui, "Rename...", Command::Rename);
         item(ui, "Delete", Command::Delete);
+        item(ui, "Copy files", Command::CopyFiles);
         item(ui, "Copy full names", Command::CopyNames);
         chosen
     }
@@ -1315,9 +1353,15 @@ impl App {
                 return Some(*command);
             }
         }
+        // Pasted files show up only as the keys.
+        let paste = crate::transfer::paste_keys();
+        if paste && !std::mem::replace(&mut self.paste_held, paste) {
+            return Some(Command::Paste);
+        }
+        self.paste_held = paste;
         // egui turns Ctrl+C into an event of its own.
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy))) {
-            return Some(Command::CopyNames);
+            return Some(Command::CopyFiles);
         }
         let (pressed, shift, text) = ctx.input(|i| {
             let key = |k| i.key_pressed(k);

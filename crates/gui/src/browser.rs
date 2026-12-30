@@ -74,6 +74,15 @@ pub struct Browser {
     forward: Vec<(Place, PathBuf)>,
 }
 
+impl Opened {
+    pub fn set_password(&mut self, password: Option<String>) {
+        if let Some(r) = &mut self.reader {
+            r.set_password(password.clone());
+        }
+        self.password = password;
+    }
+}
+
 impl Browser {
     pub fn new(folder: PathBuf) -> Self {
         Browser {

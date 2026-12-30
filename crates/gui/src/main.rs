@@ -13,6 +13,7 @@ mod jobs;
 mod settings;
 mod shell;
 mod task;
+mod transfer;
 #[cfg(test)]
 mod tests;
 

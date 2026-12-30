@@ -304,3 +304,22 @@ fn other_dialogs() {
         key(&mut w, Modifiers::NONE, Key::Escape);
     }
 }
+
+#[test]
+fn files_for_a_drag() {
+    let (_dir, path) = archive("a.7z", |_| {});
+    let mut w = window(Launch::Browse(Some(path)), Theme::Light);
+    w.state_mut().go(Place::Archive("docs".into()));
+    settle(&mut w);
+    select(&mut w, "deep");
+    let app = w.state_mut();
+    let folder = app.temp_folder().unwrap();
+    let paths = app.chosen_paths(&folder);
+    assert_eq!(paths, [folder.join("deep")]);
+    assert!(!paths[0].exists());
+    assert!(app.unpack_for(&folder));
+    assert!(paths[0].join("data.bin").is_file());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    // The archive can still be used.
+    assert!(app.browser.archive.as_ref().unwrap().reader.is_some());
+}
