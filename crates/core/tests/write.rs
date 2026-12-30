@@ -522,3 +522,27 @@ fn names_that_are_not_utf8() {
     assert!(files.iter().all(|f| !f.name.contains(char::REPLACEMENT_CHARACTER)), "{files:?}");
     assert!(files.iter().any(|f| f.name == "good.txt"));
 }
+
+#[cfg(unix)]
+#[test]
+fn rights_follow_the_umask_and_never_set_the_special_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup(&Tree::new());
+    let path = s.path("rights.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    for (name, mode) in [("open.sh", 0o777), ("setuid", 0o4755), ("mine", 0o600)] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(mode);
+        tar.append_data(&mut header, name, &b"x"[..]).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let umask = status.lines().find_map(|l| l.strip_prefix("Umask:")).map_or(0o022, |l| u32::from_str_radix(l.trim(), 8).unwrap());
+    let out = s.path("out");
+    unpack(&mut read::open(&path, None, &Quiet).unwrap(), &out, &Quiet).unwrap();
+    let mode = |n: &str| std::fs::metadata(out.join(n)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("open.sh"), 0o777 & !umask);
+    assert_eq!(mode("setuid"), 0o755 & !umask);
+    assert_eq!(mode("mine"), 0o600);
+}

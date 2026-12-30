@@ -49,11 +49,24 @@ pub fn set_metadata(
         use std::os::unix::fs::PermissionsExt;
         let _ = (attributes, created);
         if let Some(m) = mode.filter(|m| m & 0o777 != 0) {
-            // Never restore setuid, setgid or sticky from an archive.
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777))?;
+            // Never restore setuid, setgid or sticky from an archive, nor more than the user's
+            // umask allows, as other unpackers do.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777 & !umask()))?;
         }
     }
     Ok(())
+}
+
+/// The rights new files don't get, read once. Asking the system for it would change it for a
+/// moment, which other threads could notice.
+#[cfg(unix)]
+fn umask() -> u32 {
+    static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *UMASK.get_or_init(|| {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
+        line.and_then(|l| u32::from_str_radix(l.trim(), 8).ok()).unwrap_or(0o022)
+    })
 }
 
 #[cfg(windows)]
