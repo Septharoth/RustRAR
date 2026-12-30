@@ -2,7 +2,7 @@ use rustrar_core::ops::Selection;
 use rustrar_core::read::Archive;
 use rustrar_core::{Entry, Link, time};
 
-use crate::console::print_line;
+use crate::console::{print_line, to_stderr};
 
 fn checksum(e: &Entry) -> String {
     match (e.crc32, &e.hash) {
@@ -36,7 +36,7 @@ pub fn list(archive: &Archive, selection: &Selection, mode: &str, verbose: bool,
     details.extend(flags.into_iter().filter(|f| f.0).map(|f| f.1.to_string()));
     print_line(&format!("Details: {}\n", details.join(", ")));
     for warning in &info.warnings {
-        eprintln!("Warning: {warning}");
+        to_stderr(&format!("Warning: {warning}"));
     }
     if mode.contains('t') || mode.contains('a') {
         technical(&entries);

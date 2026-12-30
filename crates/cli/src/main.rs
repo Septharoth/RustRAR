@@ -73,7 +73,7 @@ Default switches can be set in the RUSTRAR environment variable.
 fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(bad) = arguments.iter().find(|a| a.to_str().is_none()) {
-        eprintln!("{}: names that aren't valid UTF-8 can't be used on the command line yet", bad.to_string_lossy());
+        console::to_stderr(&format!("{bad:?}: names that aren't valid UTF-8 can't be used on the command line yet"));
         std::process::exit(7);
     }
     let arguments: Vec<String> = arguments.into_iter().filter_map(|a| a.into_string().ok()).collect();
@@ -81,7 +81,7 @@ fn main() {
     let args = match Args::parse(&arguments, defaults.as_deref()) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{e}");
+            console::to_stderr(&e.to_string());
             std::process::exit(7);
         }
     };
@@ -97,7 +97,7 @@ fn main() {
     let console = match Console::new(&args, control) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            console::to_stderr(&e.to_string());
             std::process::exit(9);
         }
     };
@@ -629,7 +629,7 @@ fn print(args: Args, console: &Arc<Console>) -> Result<i32> {
                 if matches!(error, Error::Cancelled) {
                     return Err(error);
                 }
-                eprintln!("{}: {error}", e.path);
+                console::to_stderr(&format!("{}: {error}", e.path));
                 self.1 = self.1.max(error.exit_code());
             }
             Ok(())
@@ -806,6 +806,13 @@ fn benchmark(args: &Args, console: &Arc<Console>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_cant_drive_the_terminal() {
+        assert_eq!(console::printable("plain\nname\tok"), "plain\nname\tok");
+        assert_eq!(console::printable("bad\u{1b}[2Jname\r"), "bad?[2Jname?");
+        assert_eq!(console::printable("evil\u{202e}txt.exe"), "evil?txt.exe");
+    }
 
     #[test]
     fn renames_by_mask() {

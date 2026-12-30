@@ -226,6 +226,25 @@ fn arguments_that_are_not_utf8_are_refused_plainly() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(7));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("UTF-8"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("UTF-8") && said.contains("bad\\xFF"), "{said}");
     assert!(!b.path("x.zip").exists());
+}
+
+/// Names come from archives, and an escape code in one must not reach the terminal, also not in the
+/// question whether to replace a file.
+#[cfg(unix)]
+#[test]
+fn names_cant_drive_the_terminal_from_any_message() {
+    let b = Bench::new();
+    let name = "odd\u{1b}[2Jname.txt";
+    std::fs::write(b.path(name), "x").unwrap();
+    b.ok(&format!("a esc.tar {name}"), 0);
+    std::fs::create_dir(b.path("out")).unwrap();
+    b.ok("x esc.tar out/", 0);
+    // Again, so that it asks; with nobody to answer, it stops.
+    let again = b.run("x esc.tar out/");
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("odd?[2Jname.txt"), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
