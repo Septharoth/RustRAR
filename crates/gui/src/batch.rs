@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 const QUIET: Duration = Duration::from_millis(350);
 
 /// Returns all files, or `None` if another process takes care of them.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn gather(key: &str, files: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
     // Without a private folder, each process does its own files.
     let Ok(user) = rustrar_core::platform::private_temp() else { return Some(files) };
@@ -29,7 +30,8 @@ fn gather_in(folder: &std::path::Path, files: Vec<PathBuf>) -> Option<Vec<PathBu
     }
     let own = folder.join(format!("{:016x}.files", rand::random::<u64>()));
     let temp = own.with_extension("part");
-    let text = serde_json::to_vec(&files).ok()?;
+    // A list that can't be passed on is done here.
+    let Ok(text) = serde_json::to_vec(&files) else { return Some(files) };
     if fs::write(&temp, text).and_then(|_| fs::rename(&temp, &own)).is_err() {
         return Some(files);
     }

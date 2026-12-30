@@ -65,9 +65,11 @@ fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
     let (switches, files): (Vec<_>, Vec<_>) =
         arguments.into_iter().skip(1).partition(|a| a.to_string_lossy().starts_with("--"));
     let has = |name: &str| switches.iter().any(|s| s == name);
-    // Explorer starts the program once for each selected file.
+    // Explorer starts the program once for each selected file. File managers elsewhere pass all
+    // of them at once.
     let key = format!("{command}{}", switches.iter().map(|s| s.to_string_lossy()).collect::<String>());
-    let files = batch::gather(&key, files.into_iter().map(PathBuf::from).collect())?;
+    let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+    let files = if cfg!(windows) { batch::gather(&key, files)? } else { files };
     Some(match command.as_str() {
         "add" => Launch::Add { files, now: has("--now") },
         "test" => Launch::Test(files),
