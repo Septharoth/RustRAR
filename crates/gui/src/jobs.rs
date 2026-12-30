@@ -564,7 +564,12 @@ impl App {
             }
         }
         let paths = self.chosen_paths(&folder);
-        let text = if crate::transfer::copy(&paths) { "Copied. Paste the files where you need them" } else { "The clipboard is not available" };
+        let text = match crate::transfer::copy(&paths) {
+            // The desktop asks RustRAR for the files when they are pasted, from its own folder.
+            true if cfg!(windows) => "Copied. Paste the files where you need them",
+            true => "Copied. Paste the files before closing RustRAR: they come from it",
+            false => "The clipboard is not available",
+        };
         self.say(text);
     }
 

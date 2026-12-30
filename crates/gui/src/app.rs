@@ -1364,6 +1364,13 @@ impl App {
             return Some(Command::Paste);
         }
         self.paste_held = paste;
+        // Elsewhere egui turns Ctrl+V into a paste of text, or into nothing when only files are there.
+        let ctrl_v = |i: &egui::InputState| {
+            i.events.iter().any(|e| matches!(e, Event::Paste(_))) || i.modifiers.command && i.key_pressed(egui::Key::V)
+        };
+        if !cfg!(windows) && !ctx.egui_wants_keyboard_input() && ctx.input(ctrl_v) {
+            return Some(Command::Paste);
+        }
         // egui turns Ctrl+C into an event of its own.
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy))) {
             return Some(Command::CopyFiles);
