@@ -1,5 +1,6 @@
 //! Files on the clipboard, and dragged to other programs.
 
+#[cfg(any(windows, test))]
 use std::path::PathBuf;
 
 /// The list of files as Explorer passes it around: a header, then names that end in zeros.

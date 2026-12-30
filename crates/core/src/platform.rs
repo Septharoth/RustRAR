@@ -11,6 +11,7 @@ pub const SYSTEM: u32 = 0x4;
 pub const DIRECTORY: u32 = 0x10;
 pub const ARCHIVE: u32 = 0x20;
 /// The attributes worth restoring. The rest describe how the file system stored the file.
+#[cfg(windows)]
 const RESTORABLE: u32 = READ_ONLY | HIDDEN | SYSTEM | ARCHIVE | 0x2000;
 
 /// Restores times, then attributes: a read-only file wouldn't accept new times.
