@@ -207,6 +207,10 @@ pub struct SourceFile {
 impl SourceFile {
     pub fn from_path(path: &Path, name: String) -> Result<SourceFile> {
         let meta = std::fs::metadata(path).at(path)?;
+        // Reading a pipe would wait for ever, and a device has no end.
+        if !meta.is_file() && !meta.is_dir() {
+            return Err(Error::File(path.into(), io::Error::other("This is no file or folder, so it is left out")));
+        }
         let (attributes, mode) = crate::platform::attributes(&meta);
         Ok(SourceFile {
             path: path.to_path_buf(),

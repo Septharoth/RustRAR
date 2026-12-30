@@ -546,3 +546,13 @@ fn rights_follow_the_umask_and_never_set_the_special_bits() {
     assert_eq!(mode("setuid"), 0o755 & !umask);
     assert_eq!(mode("mine"), 0o600);
 }
+
+#[cfg(unix)]
+#[test]
+fn pipes_and_sockets_are_left_out() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.src.join("good.txt"), "y").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(s.src.join("socket")).unwrap();
+    let names: Vec<String> = files_in(&s.src).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["good.txt"]);
+}
