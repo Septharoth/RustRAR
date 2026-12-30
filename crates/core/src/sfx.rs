@@ -173,7 +173,8 @@ pub fn find(source: &Source) -> Result<Option<Embedded>> {
     Ok(None)
 }
 
-fn find_own(source: &Source) -> Result<Option<Embedded>> {
+/// Finds only what RustRAR made.
+pub fn find_own(source: &Source) -> Result<Option<Embedded>> {
     let Some(footer_at) = source.len().checked_sub(FOOTER) else { return Ok(None) };
     let footer = source.read_at(footer_at, FOOTER as usize)?;
     if !footer.ends_with(MAGIC) {

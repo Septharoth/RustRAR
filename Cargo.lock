@@ -3509,6 +3509,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustrar-sfx"
+version = "0.1.0"
+dependencies = [
+ "rustrar-core",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -106,10 +106,36 @@ impl Archive {
 
 /// Opens an archive, asking `host` for a password if its names are encrypted.
 pub fn open(path: &Path, password: Option<&str>, host: &dyn Host) -> Result<Archive> {
+    ask_and_open(path, password, host, open_once)
+}
+
+/// Opens the archive inside a self-extracting file made by RustRAR. Knows only the formats that
+/// can be in one, which keeps the others out of the self-extracting modules.
+pub fn open_embedded(path: &Path, password: Option<&str>, host: &dyn Host) -> Result<Archive> {
+    ask_and_open(path, password, host, |path, password| {
+        let source = Source::file(path)?;
+        let embedded = crate::sfx::find_own(&source)?.ok_or(Error::NotArchive)?;
+        let window = source.window(embedded.offset, embedded.len);
+        let mut reader: Box<dyn ArchiveReader> = match Format::detect(&window.read_at(0, 32)?) {
+            Some(Format::SevenZip) => Box::new(SevenReader::open(window, password)?),
+            Some(Format::Zip) => Box::new(ZipReader::open(window)?),
+            _ => return Err(Error::NotArchive),
+        };
+        reader.set_password(password);
+        Ok(Archive { path: path.to_path_buf(), reader, password: password.map(str::to_string) })
+    })
+}
+
+fn ask_and_open(
+    path: &Path,
+    password: Option<&str>,
+    host: &dyn Host,
+    open: impl Fn(&Path, Option<&str>) -> Result<Archive>,
+) -> Result<Archive> {
     let mut password = password.map(str::to_string);
     let mut asked = false;
     loop {
-        match open_once(path, password.as_deref()) {
+        match open(path, password.as_deref()) {
             Err(e) if e.is_password() => {
                 let retry = asked || password.is_some();
                 match host.ask_password(&PasswordQuery { archive: path, retry }) {

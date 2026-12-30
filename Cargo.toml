@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/gui"]
+members = ["crates/core", "crates/cli", "crates/gui", "crates/sfx"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,5 +22,12 @@ strip = true
 # Codecs are unusably slow unoptimised, so optimise dependencies in dev builds.
 [profile.dev.package."*"]
 opt-level = 3
+# The modules are part of every self-extracting archive, so size counts.
+[profile.sfx]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+
 [profile.dev]
 opt-level = 1
