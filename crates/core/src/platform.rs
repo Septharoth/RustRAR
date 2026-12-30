@@ -173,11 +173,43 @@ pub fn free_space(path: &Path) -> Option<u64> {
         };
         (ok != 0).then_some(free)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let existing = path.ancestors().find(|p| p.is_dir())?;
+        let name = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a zero-terminated name and a buffer of the right type.
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(name.as_ptr(), &mut stats) } != 0 {
+            return None;
+        }
+        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         None
     }
+}
+
+/// Gives a new file its full size at once, so that a full disk shows before writing and the file
+/// isn't scattered. Where the system can't reserve the space, the size is only set.
+pub fn reserve(file: &File, size: u64) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(length) = libc::off_t::try_from(size) else { return file.set_len(size) };
+        // Not posix_fallocate: where the disk can't reserve, it writes every block itself instead.
+        // SAFETY: an open file and a length that fits.
+        if unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, length) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) {
+            return Err(error);
+        }
+    }
+    file.set_len(size)
 }
 
 /// Memory that can be used without swapping.
@@ -280,6 +312,16 @@ pub fn symlink(target: &str, link: &Path, dir: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn free_space_and_reserving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(&dir.path().join("not/yet")).is_some_and(|f| f > 0));
+        let path = dir.path().join("big");
+        let file = File::create(&path).unwrap();
+        reserve(&file, 3 << 20).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 3 << 20);
+    }
 
     #[test]
     fn the_temporary_folder_is_private() {

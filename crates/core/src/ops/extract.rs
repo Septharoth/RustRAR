@@ -503,10 +503,25 @@ impl<'a> FileSink<'a> {
             name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
             path.with_file_name(name)
         });
-        let file = create_new(temp.as_ref().unwrap_or(&path)).at(&path)?;
-        // Claims the space at once: fails early when the disk is full, and avoids fragmentation.
-        if let Some(size) = entry.size.filter(|s| *s > 1 << 20) {
-            file.set_len(size).at(&path)?;
+        // Claims the space at once: fails early when the disk is full, and avoids fragmentation. A size
+        // that can't fit is refused before anything is written, so that a false one can't fill the disk.
+        let reserve = entry.size.filter(|s| *s > 1 << 20);
+        let free = reserve.and_then(|_| platform::free_space(path.parent().unwrap_or(shared.dest)));
+        if let (Some(size), Some(free)) = (reserve, free) {
+            if size > free {
+                let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "There isn't enough free space for it");
+                return Err(Error::File(path, full));
+            }
+        }
+        let made = temp.clone().unwrap_or_else(|| path.clone());
+        let file = create_new(&made).at(&path)?;
+        if let Some(size) = reserve {
+            if let Err(e) = platform::reserve(&file, size) {
+                // Nobody else would remove what was just made, and on some disks it keeps the space it got.
+                drop(file);
+                let _ = std::fs::remove_file(&made);
+                return Err(Error::File(path, e));
+            }
         }
         self.open = Some(Open { path, temp, file: BufWriter::with_capacity(1 << 18, file), bytes: 0 });
         Ok(true)

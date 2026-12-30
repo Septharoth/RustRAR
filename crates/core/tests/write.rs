@@ -556,3 +556,40 @@ fn pipes_and_sockets_are_left_out() {
     let names: Vec<String> = files_in(&s.src).into_iter().map(|f| f.name).collect();
     assert_eq!(names, ["good.txt"]);
 }
+
+/// A small archive that claims a huge file is refused before anything is written, so it can't fill
+/// the disk, and leaves nothing behind, nor touches a file of that name that was there before.
+#[test]
+fn a_false_size_leaves_nothing_behind() {
+    let s = setup(&Tree::new());
+    let path = s.path("lie.tar");
+    let mut header = tar::Header::new_gnu();
+    header.set_path("lie").unwrap();
+    header.set_size(1 << 50);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let mut bytes = header.as_bytes().to_vec();
+    bytes.extend([7u8; 2048]);
+    std::fs::write(&path, bytes).unwrap();
+    for before in [None, Some("mine")] {
+        let out = s.path(if before.is_some() { "out2" } else { "out1" });
+        std::fs::create_dir_all(&out).unwrap();
+        if let Some(text) = before {
+            std::fs::write(out.join("lie"), text).unwrap();
+        }
+        let mut archive = read::open(&path, None, &Quiet).unwrap();
+        let failed = match unpack(&mut archive, &out, &Quiet) {
+            Ok(done) => !done.errors.is_empty(),
+            Err(_) => true,
+        };
+        assert!(failed);
+        let left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+        match before {
+            None => assert!(left.is_empty(), "{left:?}"),
+            Some(text) => {
+                assert_eq!(left.len(), 1, "{left:?}");
+                assert_eq!(std::fs::read_to_string(out.join("lie")).unwrap(), text);
+            }
+        }
+    }
+}
