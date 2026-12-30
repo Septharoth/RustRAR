@@ -490,15 +490,18 @@ pub fn to_sfx(archive: Archive, sfx: write::Sfx, host: &dyn Host, control: &Cont
     let _ = (host, control);
     // The archive itself stays byte for byte the same.
     let sfx = options.sfx.as_ref().unwrap();
-    let temp = dest.with_extension("tmp");
-    {
-        let mut out = std::fs::File::create(&temp).at(&temp)?;
+    let temp = platform::temp_beside(&dest);
+    let made = (|| -> Result<()> {
+        let mut out = platform::create_new(&temp).at(&temp)?;
         let start = std::io::copy(&mut std::fs::File::open(&sfx.module).at(&sfx.module)?, &mut out)?;
         std::io::copy(&mut source.reader(), &mut out)?;
         crate::sfx::write_footer(&mut out, start, source.len(), &sfx.config)?;
+        platform::replace_file(&temp, &dest).at(&dest)
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    platform::replace_file(&temp, &dest).at(&dest)?;
-    Ok(dest)
+    made.map(|()| dest)
 }
 
 pub fn from_sfx(archive: Archive) -> Result<PathBuf> {
@@ -512,10 +515,10 @@ pub fn from_sfx(archive: Archive) -> Result<PathBuf> {
         _ => return Err(Error::unsupported("This self-extracting archive can't be converted")),
     };
     let dest = archive.path.with_extension(extension);
-    if dest.exists() {
+    if dest.symlink_metadata().is_ok() {
         return Err(Error::other(format!("{} already exists", dest.display())));
     }
-    let mut out = std::fs::File::create(&dest).at(&dest)?;
+    let mut out = platform::create_new(&dest).at(&dest)?;
     std::io::copy(&mut source.window(embedded.offset, embedded.len).reader(), &mut out)?;
     Ok(dest)
 }

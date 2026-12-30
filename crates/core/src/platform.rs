@@ -285,6 +285,19 @@ fn private_folder(folder: std::path::PathBuf, uid: u32) -> io::Result<std::path:
     Ok(folder)
 }
 
+/// Creates a file that must not exist yet, so that nothing is written through a link or over a
+/// file that happens to have the name.
+pub fn create_new(path: &Path) -> io::Result<File> {
+    File::options().write(true).create_new(true).open(path)
+}
+
+/// A name for a temporary file next to `path`, which nothing else uses.
+pub fn temp_beside(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
+    path.with_file_name(name)
+}
+
 /// Moves a finished file over the old one in a single step.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     clear_read_only(to);

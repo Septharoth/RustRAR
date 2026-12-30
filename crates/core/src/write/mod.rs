@@ -387,8 +387,12 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     if crate::platform::replace_file(from, to).is_ok() {
         return Ok(());
     }
-    let near = to.with_extension("moving.tmp");
-    std::fs::copy(from, &near).at(&near)?;
+    let near = crate::platform::temp_beside(to);
+    let copied = crate::platform::create_new(&near).and_then(|mut out| io::copy(&mut File::open(from)?, &mut out));
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&near);
+        return Err(Error::File(near, e));
+    }
     crate::platform::replace_file(&near, to).at(to)?;
     let _ = std::fs::remove_file(from);
     Ok(())
