@@ -343,3 +343,54 @@ fn readme_pictures() {
     press(&mut w, "Extract To");
     shot(&mut w, "extract-dark");
 }
+
+/// Asked to close twice while a job is still running, the window asks once; Stop ends the job, and
+/// nothing is left half written.
+#[test]
+fn closing_twice_under_work_asks_once_and_leaves_nothing_half_done() {
+    let (dir, path) = archive("a.zip", |_| {});
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("readme.txt"), "mine").unwrap();
+    let mut w = window(Launch::Browse(Some(path.clone())), Theme::Light);
+    let ctx = w.ctx.clone();
+    let job = crate::dialogs::ExtractJob {
+        archives: vec![path],
+        dest: out.clone(),
+        options: rustrar_core::ops::extract::ExtractOptions::default(),
+        relative: false,
+        subfolder: crate::settings::Subfolder::Never,
+        reveal: false,
+    };
+    w.state_mut().start_extract(&ctx, job);
+    // It waits for the answer about readme.txt, so it is still running.
+    settle(&mut w);
+    assert!(w.state().is_busy());
+    for _ in 0..2 {
+        w.input_mut().viewports.entry(eframe::egui::ViewportId::ROOT).or_default().events.push(eframe::egui::ViewportEvent::Close);
+        w.run_steps(2);
+    }
+    assert_eq!(w.get_all_by_label_contains("Stop it and close?").count(), 1);
+    w.get_by_role_and_label(Role::Button, "Stop").click();
+    let start = Instant::now();
+    while w.state().is_busy() {
+        w.run_steps(1);
+        assert!(start.elapsed() < Duration::from_secs(30), "the job doesn't stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read_to_string(out.join("readme.txt")).unwrap(), "mine");
+    let half: Vec<_> = walk(&out).into_iter().filter(|p| p.to_string_lossy().ends_with(".tmp")).collect();
+    assert!(half.is_empty(), "{half:?}");
+}
+
+fn walk(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        }
+        found.push(path);
+    }
+    found
+}

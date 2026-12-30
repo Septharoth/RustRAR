@@ -8,7 +8,7 @@ use rustrar_core::control::{Control, Host};
 use rustrar_core::format::Target;
 use rustrar_core::ops::add::{self, AddOptions};
 use rustrar_core::ops::repair::Repaired;
-use rustrar_core::ops::scan::{ScanOptions, scan};
+use rustrar_core::ops::scan::{ScanOptions, scan_with};
 use rustrar_core::ops::{self};
 use rustrar_core::read::{self, Archive};
 use rustrar_core::sfx::SfxConfig;
@@ -216,7 +216,7 @@ impl App {
         let subject = path.clone();
         self.start(ctx, "Creating archive", &subject, move |host, control| {
             let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
-            let (found, _) = scan(&list, &scan_options, host)?;
+            let (found, _) = scan_with(&list, &scan_options, host, control)?;
             if found.is_empty() {
                 return Err(Error::other("There are no files to add"));
             }

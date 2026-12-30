@@ -1645,8 +1645,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_tasks(&ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() && !self.closing {
+        // Never close under running work: it closes by itself once the work has stopped.
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() && !self.closing {
             self.dialogs.push(Box::new(Confirm {
                 title: "Close RustRAR".into(),
                 text: "An operation is still running. Stop it and close?".into(),

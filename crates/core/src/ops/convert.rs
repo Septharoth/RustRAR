@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::add::{AddOptions, Added, add, refuse_rar_name};
 use super::extract::{ExtractOptions, Overwrite, extract};
-use super::scan::{Recurse, ScanOptions, StorePaths, scan};
+use super::scan::{Recurse, ScanOptions, StorePaths, scan_with};
 use crate::control::{Control, Event, Host};
 use crate::error::{Error, PathContext, Result};
 use crate::read;
@@ -90,7 +90,7 @@ pub fn convert(
         ..Default::default()
     };
     let everything = format!("{}{}", temp.path().display(), std::path::MAIN_SEPARATOR);
-    let (files, _) = scan(&[everything], &scan_options, host)?;
+    let (files, _) = scan_with(&[everything], &scan_options, host, control)?;
     host.event(Event::Info(format!("Creating {}", to.display())));
     let added = add(to, files, &options, host, control)?;
     Ok((added, lost))

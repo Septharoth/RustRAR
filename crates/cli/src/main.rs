@@ -487,7 +487,7 @@ fn create(mut args: Args, console: &Arc<Console>) -> Result<i32> {
         }
         args.files = args.files.iter().map(|f| args::native(f)).collect();
         args.scan.skip = vec![path.clone(), par2::path_for(&path)];
-        let (files, e) = ops::scan::scan(&args.files, &args.scan, &**console)?;
+        let (files, e) = ops::scan::scan_with(&args.files, &args.scan, &**console, &console.control)?;
         errors = e;
         files
     };

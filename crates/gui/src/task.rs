@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -208,7 +208,12 @@ impl Task {
         if self.question.is_none() {
             self.question = self.questions.try_recv().ok();
         }
-        self.result.try_recv().ok()
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            // The work ended without a word, such as by a crash: it isn't running any more.
+            Err(TryRecvError::Disconnected) => Some((Err(Error::other("The operation stopped unexpectedly")), None)),
+        }
     }
 
     pub fn is_visible(&self) -> bool {
