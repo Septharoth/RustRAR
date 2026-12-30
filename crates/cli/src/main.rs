@@ -122,7 +122,9 @@ fn run(mut args: Args, console: &Arc<Console>) -> Result<i32> {
     let lower = command.to_ascii_lowercase();
     match lower.as_str() {
         "" | "?" | "h" | "help" => {
-            console::print_line(&format!("\nRustRAR {}   Free and open source\n\n{HELP}", rustrar_core::VERSION));
+            // Folders end with `/` outside Windows.
+            let help = if cfg!(windows) { HELP.to_string() } else { HELP.replace("<folder\\>", "<folder/>") };
+            console::print_line(&format!("\nRustRAR {}   Free and open source\n\n{help}", rustrar_core::VERSION));
             Ok(0)
         }
         "a" | "u" | "f" | "m" | "mf" => {
@@ -478,6 +480,7 @@ fn create(mut args: Args, console: &Arc<Console>) -> Result<i32> {
         if args.files.is_empty() {
             args.files.push("*".into());
         }
+        args.files = args.files.iter().map(|f| args::native(f)).collect();
         args.scan.skip = vec![path.clone(), par2::path_for(&path)];
         let (files, e) = ops::scan::scan(&args.files, &args.scan, &**console)?;
         errors = e;
@@ -537,7 +540,11 @@ fn extract(args: Args, console: &Arc<Console>) -> Result<i32> {
         if wanted.is_empty() {
             console.error("No files to extract");
             if args.dest.is_none() && args.files.last().is_some_and(|f| !mask::has_wildcard(f)) {
-                console.error("To extract to a folder, end its name with a backslash");
+                console.error(if cfg!(windows) {
+                    "To extract to a folder, end its name with a backslash"
+                } else {
+                    "To extract to a folder, end its name with a slash"
+                });
             }
             return Ok(NO_FILES);
         }

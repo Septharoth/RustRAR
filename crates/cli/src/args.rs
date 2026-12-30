@@ -1,6 +1,6 @@
 //! RAR's command line syntax: `<command> -<switches> <archive> <files> <folder\>`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustrar_core::format::Target;
 use rustrar_core::ops::add::{AddMode, AddOptions, ArchiveTime, DeleteAfter};
@@ -195,13 +195,13 @@ impl Args {
         }
         let mut plain = plain.into_iter();
         args.command = plain.next().unwrap_or_default();
-        args.archive = plain.next().map(PathBuf::from);
+        args.archive = plain.next().map(|a| PathBuf::from(native(&a)));
         args.files = plain.collect();
         let lower = args.command.to_ascii_lowercase();
         if matches!(lower.as_str(), "x" | "e") {
             // A folder is told from a file name by its closing slash.
             if args.files.last().is_some_and(|f| f.ends_with(['/', '\\'])) {
-                args.dest = args.files.pop().map(PathBuf::from);
+                args.dest = args.files.pop().map(|f| native_folder(&f));
             }
             if lower == "e" {
                 args.extract.paths = Paths::None;
@@ -374,7 +374,7 @@ impl Args {
         } else if is("oni") {
             return unsupported("names reserved by Windows are always changed");
         } else if lower.starts_with("op") {
-            self.dest = Some(after(2).into());
+            self.dest = Some(native_folder(after(2)));
         } else if is("or") {
             self.extract.overwrite = Overwrite::Rename;
         } else if is("os") {
@@ -467,7 +467,7 @@ impl Args {
             // Without a unit RAR takes thousands of bytes.
             self.add.write.volume = Some(size(after(1), 1000)?);
         } else if lower.starts_with('w') && s.len() > 1 {
-            self.add.write.work_dir = Some(after(1).into());
+            self.add.write.work_dir = Some(native_folder(after(1)));
         } else if let Some(list) = s.strip_prefix("x@") {
             let masks = list_file(list)?;
             self.scan.selection.exclude.extend(masks);
@@ -545,12 +545,53 @@ pub fn recovery_volumes(text: &str) -> Result<RecoveryVolumes> {
     }
 }
 
+
+/// Paths may be typed the Windows way, with `\`. Elsewhere such a name is kept if a file by that
+/// name exists, and read with `/` otherwise, so that the same scripts work on every system.
+pub fn native(text: &str) -> String {
+    if cfg!(windows) || !text.contains('\\') || Path::new(text).symlink_metadata().is_ok() {
+        return text.to_string();
+    }
+    text.replace('\\', "/")
+}
+
+/// A folder named with a closing slash or backslash.
+pub fn native_folder(text: &str) -> PathBuf {
+    if cfg!(windows) {
+        return PathBuf::from(text);
+    }
+    match text.trim_end_matches(['/', '\\']) {
+        // Nothing at all is the current folder, as on Windows; only slashes are the root.
+        "" if text.is_empty() => PathBuf::new(),
+        "" => PathBuf::from("/"),
+        folder => PathBuf::from(native(folder)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(line: &str) -> Args {
         Args::parse(&split_words(line), None).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_style_paths_work_elsewhere() {
+        assert_eq!(native("no\\such\\file"), "no/such/file");
+        assert_eq!(native("plain/name"), "plain/name");
+        assert_eq!(native_folder("out\\"), PathBuf::from("out"));
+        assert_eq!(native_folder("a\\b/"), PathBuf::from("a/b"));
+        assert_eq!(native_folder("/"), PathBuf::from("/"));
+        assert_eq!(native_folder(""), PathBuf::new());
+        assert_eq!(parse("x -op h.zip").dest, Some(PathBuf::new()));
+        let words: Vec<String> = ["a", "-wwork\\", "w.zip", "f"].map(String::from).into();
+        assert_eq!(Args::parse(&words, None).unwrap().add.write.work_dir, Some(PathBuf::from("work")));
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("really\\one name");
+        std::fs::write(&odd, "x").unwrap();
+        assert_eq!(native(odd.to_str().unwrap()), odd.to_str().unwrap(), "an existing name is kept");
     }
 
     #[test]
@@ -570,7 +611,8 @@ mod tests {
         assert_eq!(a.date_name.as_deref(), Some("YYYYMMDDHHMMSS"));
 
         let x = parse(r"x -o+ -y a.rar *.txt out\");
-        assert_eq!(x.dest.unwrap(), PathBuf::from("out\\"));
+        // The closing backslash only marks the folder; outside Windows it isn't part of the name.
+        assert_eq!(x.dest.unwrap(), PathBuf::from(if cfg!(windows) { "out\\" } else { "out" }));
         assert_eq!(x.files, ["*.txt"]);
         assert_eq!(x.extract.overwrite, Overwrite::Always);
         assert_eq!(parse("x a.rar -- -x").files, ["-x"]);

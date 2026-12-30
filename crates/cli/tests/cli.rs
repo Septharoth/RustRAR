@@ -168,6 +168,17 @@ fn errors() {
     assert!(b.ok("?", 0).contains("Commands"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_real_backslash_in_a_linux_name_is_kept() {
+    let b = Bench::new();
+    std::fs::write(b.path("a\\b"), "odd").unwrap();
+    // TAR, since ZIP and 7z readers take `\` as a folder sign, as Windows tools write it there.
+    b.ok("a keep.tar a\\b", 0);
+    let bare = b.ok("lb keep.tar", 0);
+    assert!(bare.lines().any(|l| l == "a\\b"), "{bare}");
+}
+
 #[test]
 fn a_folder_of_its_own_is_never_the_one_above() {
     let b = Bench::new();
