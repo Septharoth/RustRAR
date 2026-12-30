@@ -794,7 +794,9 @@ fn make_link(
 /// the front: after a name it would climb out of wherever that name leads, maybe another link.
 fn stays_inside(place: &Path, target: &str) -> bool {
     let target = target.replace('\\', "/");
-    if target.starts_with('/') || target.contains(':') {
+    // A drive letter makes it absolute on Windows. Elsewhere `:` is just part of a name.
+    let drive = target.as_bytes().get(1) == Some(&b':') && target.as_bytes()[0].is_ascii_alphabetic();
+    if target.starts_with('/') || drive || cfg!(windows) && target.contains(':') {
         return false;
     }
     if !place.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -849,6 +851,9 @@ mod tests {
         assert!(!at("a/b/c", "x/.."));
         assert!(!at("a/b/c", "x/../y"));
         assert!(!at("a/../b", "c"));
+        assert!(!at("a/b", "c:/x") && !at("a/b", "C:x"));
+        // Legal in a Unix name.
+        assert_eq!(at("a/b", "notes:2024"), !cfg!(windows));
     }
 
     /// Unpacking made-up archives with links. Symbolic links need Developer Mode on Windows, so
