@@ -22,7 +22,8 @@ pub fn safe_relative(path: &str) -> Option<PathBuf> {
 
 pub fn safe_component(part: &str) -> String {
     if !cfg!(windows) {
-        return part.replace('\0', "_");
+        // A typed name may hold `/`; archived names are split there before.
+        return part.replace(['\0', '/'], "_");
     }
     let mut name: String = part
         .chars()
@@ -75,6 +76,10 @@ pub fn archive_stem(path: &Path) -> String {
     strip(&|e| {
         e == "tar" || e.strip_prefix("part").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     });
+    // `...zip` would give `..`: a folder of its own that is the one above.
+    if name.trim_matches(['.', ' ']).is_empty() {
+        return "archive".into();
+    }
     name
 }
 
@@ -170,6 +175,11 @@ mod tests {
         assert_eq!(safe_relative("..\\.."), None);
         assert_eq!(safe_relative("a/./b//c"), Some(PathBuf::from("a").join("b").join("c")));
     }
+    #[test]
+    fn a_typed_name_stays_in_its_folder() {
+        assert!(!safe_component("../x").contains('/'));
+        assert!(!safe_component("a/b").contains('/'));
+    }
     #[cfg(windows)]
     #[test]
     fn windows_names() {
@@ -184,7 +194,8 @@ mod tests {
     fn stems() {
         for (name, stem) in [
             ("a.tar.gz", "a"), ("b.part01.rar", "b"), ("c.7z.001", "c"), ("d.zip", "d"), ("e.v1.2.zip", "e.v1.2"),
-            ("noext", "noext"),
+            ("noext", "noext"), ("...zip", "archive"), ("..zip", "archive"), ("...tar.gz", "archive"),
+            ("...part1.rar", "archive"), ("...", "archive"), (".. .zip", "archive"),
         ] {
             assert_eq!(archive_stem(Path::new(name)), stem);
         }

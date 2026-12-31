@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::add::{AddOptions, Added, add};
+use super::add::{AddOptions, Added, add, refuse_rar_name};
 use super::extract::{ExtractOptions, Overwrite, extract};
 use super::scan::{Recurse, ScanOptions, StorePaths, scan};
 use crate::control::{Control, Event, Host};
@@ -39,6 +39,7 @@ pub fn convert(
     control: &Control,
 ) -> Result<(Added, usize)> {
     options.write.validate()?;
+    refuse_rar_name(to)?;
     if to.exists() {
         return Err(Error::other(format!("{} already exists", to.display())));
     }

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::control::{Control, Event, Host};
+use crate::control::{Control, Event, Host, OverwriteAnswer, OverwriteQuery};
 use crate::entry::ArchiveInfo;
 use crate::error::{Error, PathContext, Result};
 use crate::format::{Format, Target};
@@ -76,6 +76,37 @@ fn key(name: &str) -> String {
     if cfg!(windows) { name.to_lowercase() } else { name.to_string() }
 }
 
+/// RAR archives are never created, and so no file named `.rar` is ever written either: it would
+/// hold another format, or replace a RAR archive.
+pub fn refuse_rar_name(path: &Path) -> Result<()> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rar")) {
+        return Err(Error::unsupported("RustRAR opens and extracts RAR archives but doesn't create them. Use .7z or .zip"));
+    }
+    Ok(())
+}
+
+/// A single compressed file is written whole, so whatever has its name is replaced: without a
+/// question only if it is already of that kind.
+fn confirm_replace(dest: &Path, target: Target, host: &dyn Host) -> Result<()> {
+    let kind = target.codec().map(Format::Stream);
+    if read::open(dest, None, &crate::Quiet).is_ok_and(|a| Some(a.info().format) == kind) {
+        return Ok(());
+    }
+    let meta = std::fs::metadata(dest).at(dest)?;
+    let query = OverwriteQuery {
+        path: dest,
+        existing_size: meta.len(),
+        existing_modified: meta.modified().ok(),
+        new_size: None,
+        new_modified: None,
+    };
+    match host.ask_overwrite(&query) {
+        OverwriteAnswer::Yes | OverwriteAnswer::YesToAll => Ok(()),
+        OverwriteAnswer::Cancel => Err(Error::Cancelled),
+        _ => Err(Error::other(format!("{} already exists and was left as it is", dest.display()))),
+    }
+}
+
 /// What to write to change this archive in its own format. An error if that isn't possible.
 pub fn target_of(info: &ArchiveInfo) -> Result<Target> {
     let refuse = |why: &str| Err(Error::unsupported(why.to_string()));
@@ -126,6 +157,10 @@ pub fn add(
         let archive = read::open(dest, options.write.password.as_deref(), host)?;
         write_options.target = target_of(archive.info())?;
         existing = Some(archive);
+    }
+    refuse_rar_name(dest)?;
+    if options.write.target.is_single_file() && dest.exists() {
+        confirm_replace(dest, options.write.target, host)?;
     }
     let old_time = dest.metadata().and_then(|m| m.modified()).ok();
 
@@ -306,8 +341,16 @@ fn remove_originals(files: &[&SourceFile], options: &AddOptions, host: &dyn Host
 /// Overwrites a file with zeros before deleting it.
 pub fn wipe(path: &Path) -> std::io::Result<()> {
     use std::io::Write;
+    // A link is removed, never written through: the zeros would land in the file it points to.
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return std::fs::remove_file(path);
+    }
     platform::clear_read_only(path);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
+    let mut file = open.open(path)?;
     let mut left = file.metadata()?.len();
     let zeros = vec![0u8; 1 << 20];
     while left > 0 {

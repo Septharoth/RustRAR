@@ -303,6 +303,39 @@ fn rar_is_never_written() {
     let all = (0..archive.entries().len()).collect();
     assert!(add::delete(archive, &all, &WriteOptions::default(), &Quiet, &c).is_err());
     assert!(std::fs::read(&path).unwrap() == before);
+    // Not with another format chosen either, not even for a new file.
+    std::fs::write(s.path("one.txt"), "one").unwrap();
+    let one = || vec![SourceFile::from_path(&s.path("one.txt"), "one.txt".into()).unwrap()];
+    for target in [Target::Gz, Target::Zst, Target::SevenZip, Target::Zip] {
+        let options = AddOptions { write: to(target), ..Default::default() };
+        assert!(add(&path, one(), &options, &Quiet, &c).is_err(), "{target:?}");
+        assert!(std::fs::read(&path).unwrap() == before, "{target:?} replaced the RAR archive");
+        let new = s.path("new.rar");
+        assert!(add(&new, one(), &options, &Quiet, &c).is_err(), "{target:?}");
+        assert!(!new.exists(), "{target:?} made a file named .rar");
+    }
+    let options = AddOptions { write: to(Target::SevenZip), ..Default::default() };
+    assert!(convert(&fixture("rar5.rar"), &s.path("converted.rar"), None, &options, false, &Quiet, &c).is_err());
+    assert!(!s.path("converted.rar").exists());
+}
+
+#[test]
+fn a_single_compressed_file_replaces_only_its_own_kind_without_asking() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.path("one.txt"), "one").unwrap();
+    let one = || vec![SourceFile::from_path(&s.path("one.txt"), "one.txt".into()).unwrap()];
+    let options = AddOptions { write: to(Target::Gz), ..Default::default() };
+    let c = Control::new();
+    // Something else under that name is kept unless the answer is yes.
+    let notes = s.path("notes.gz");
+    std::fs::write(&notes, "my notes").unwrap();
+    assert!(add(&notes, one(), &options, &Quiet, &c).is_err());
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my notes");
+    let yes = Script { overwrite: Some(OverwriteAnswer::Yes), ..Default::default() };
+    add(&notes, one(), &options, &yes, &c).unwrap();
+    assert_eq!(unpack_path(&notes, None).len(), 1);
+    // One of its own kind is replaced as before.
+    add(&notes, one(), &options, &Quiet, &c).unwrap();
 }
 
 #[test]
@@ -445,4 +478,15 @@ fn searching() {
     let big = String::from_utf8(sample()["docs/big.txt"].clone().unwrap()).unwrap();
     let at = big.find("line 59999 ").unwrap() as u64;
     assert_eq!(run(Query { text: "line 59999 ".into(), ..Default::default() }), [("docs/big.txt".to_string(), at)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn wiping_a_link_removes_only_the_link() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.path("real.txt"), "keep me").unwrap();
+    std::os::unix::fs::symlink(s.path("real.txt"), s.path("link.txt")).unwrap();
+    add::wipe(&s.path("link.txt")).unwrap();
+    assert!(s.path("link.txt").symlink_metadata().is_err());
+    assert_eq!(std::fs::read_to_string(s.path("real.txt")).unwrap(), "keep me");
 }

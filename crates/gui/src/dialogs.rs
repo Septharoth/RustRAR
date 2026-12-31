@@ -679,7 +679,7 @@ impl Dialog for Extract {
                     ui.checkbox(&mut o.clear_archive, "Clear attribute \"Archive\"");
                     ui.checkbox(&mut o.links, "Extract symbolic links");
                     ui.checkbox(&mut o.unsafe_links, "Allow links that point elsewhere")
-                        .on_hover_text("A malicious archive can use such links to write outside the destination");
+                        .on_hover_text("Such links may lead anywhere, and other programs will follow them. RustRAR itself never writes through them");
                     ui.checkbox(&mut o.web_mark, "Keep the \"from the internet\" mark");
                 });
                 return;
