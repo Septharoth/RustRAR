@@ -35,6 +35,10 @@ windows = { version = "0.62", features = [
 ] }
 windows-core = "0.62"
 
+# Files on the clipboard. egui already uses it, so it adds no package.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+arboard = { version = "3.7", default-features = false }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 

@@ -1,6 +1,6 @@
 # RustRAR
 
-A free, open source archive manager for Windows, written in Rust. It works the way WinRAR does: the same kind of
+A free, open source archive manager for Windows and Linux, written in Rust. It works the way WinRAR does: the same kind of
 window, the same commands and switches, the same place in Explorer's menu. There is no trial period, and nothing to buy.
 
 ![The main window, showing the contents of an archive](docs/window-light.png)
@@ -16,7 +16,7 @@ RustRAR opens `.rar` files but does not create them. [Here is why.](#why-rustrar
 
 - Browse archives like folders, also archives inside archives. Drag files in and out, copy and paste them, rename,
   delete, view, or edit a file in place and have the archive updated.
-- AES-256 encryption, of file names too in 7Z. Saved passwords are encrypted by Windows for your account.
+- AES-256 encryption, of file names too in 7Z. Saved passwords are encrypted by Windows for your account (on Linux they aren't saved).
 - Split archives, solid archives, comments, profiles, favorites, wizard, benchmark, conversion between formats.
 - Search for text or bytes inside archives, in several encodings.
 - Self-extracting programs with title, text, license, destination, and a program to run afterwards.
@@ -52,6 +52,40 @@ know the publisher.
 Setup installs for your account and needs no administrator. Afterwards choose which kinds of files RustRAR should open,
 and whether it should be in Explorer's menu. In the portable version, put an empty file named `RustRAR.json` next to the
 programs to keep the settings there too.
+
+## Linux
+
+Download `rustrar-<version>-linux-x86_64.tar.gz` from the [releases](https://github.com/Septharoth/RustRAR/releases),
+unpack it and run `./install.sh`. It installs for your account only, without root: the programs go to `~/.local/bin`,
+with a menu entry, the icon, and "Extract here", "Extract to a folder" and "Add to archive" in the right-click menu of
+Nemo and Nautilus (there under Scripts). `./uninstall.sh` removes what it installed. An `arm64` package is built the
+same way, but nobody has run it on an ARM computer yet.
+
+It runs on systems with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, and later). The window needs OpenGL or
+Vulkan, the XDG desktop portal for its file dialogs, and on X11 the library `libxkbcommon-x11` (package
+`libxkbcommon-x11-0` on Debian, Ubuntu and Mint); without it, the window says so through `zenity` or `kdialog`, where
+one is installed.
+
+What is different from Windows:
+
+- RustRAR doesn't make itself the default program for any kind of file. Choose it under "Open with" in your file manager.
+- Passwords aren't saved. New self-extracting archives can be made on Windows only for now; one that exists can still
+  be changed, and keeps the Windows program inside it.
+- Dropping files onto the window works under X11, not yet under Wayland. Copying and pasting files uses the X11
+  clipboard; under Wayland it depends on XWayland, which hasn't been tried.
+- Files copied out of an archive can be pasted only while RustRAR is still open.
+- File permissions are restored, but never beyond your umask and never setuid or setgid. Owners are left as they are.
+- Files can't be dragged out of the window. Use "Extract to" instead.
+- A backslash in a file name is stored as it is when adding, but read as a folder sign when unpacking, as Windows
+  tools write it: `a\b` comes out as `b` in a folder `a`. On the command line, a path that doesn't exist as typed is
+  read the Windows way too, so `docs\` means the folder `docs`.
+- Names that aren't valid UTF-8 are unpacked byte for byte, but the window leaves such files out of its lists and
+  refuses them when chosen, and they can't be added.
+- On GNOME with Wayland the window's title bar is plain and shows no name.
+
+To build the package yourself: Rust 1.95 or newer and a C compiler (`build-essential` on Debian and Ubuntu), then
+`sh tools/package.sh`. It stops if the programs would need a glibc newer than 2.35, which happens when you build on a
+newer system; build on Ubuntu 22.04 or set `MAX_GLIBC` to accept your own.
 
 ## Command line
 
@@ -92,7 +126,7 @@ Compared with WinRAR:
 - Sending archives by email, turning the computer off afterwards, translations of the program.
 - Explorer hides the menu entries when more than 100 files are selected. Select them in RustRAR's own window then.
 
-The code is written to build on Linux and macOS as well, but **nobody has tried that yet**.
+The code is written to build on macOS as well, but **nobody has tried that yet**.
 
 ## Build
 

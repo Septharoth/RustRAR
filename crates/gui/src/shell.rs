@@ -318,8 +318,26 @@ mod other {
         let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         std::process::Command::new(program).arg(path).spawn().map(|_| ())
     }
+    /// The home folder, the disks the desktop mounted, and the root of it all.
     pub fn drives() -> Vec<Row> {
-        vec![Row { name: "/".into(), path: "/".into(), is_dir: true, ..Default::default() }]
+        let place = |name: String, path: &Path, kind: &str| {
+            Row { name, path: path.display().to_string(), is_dir: true, kind: kind.into(), ..Default::default() }
+        };
+        let mut rows = Vec::new();
+        if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+            rows.push(place("Home".into(), &home, "Home folder"));
+        }
+        let user = std::env::var("USER").unwrap_or_default();
+        for base in [format!("/media/{user}"), format!("/run/media/{user}"), "/mnt".into()] {
+            let mut found: Vec<_> = std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            found.sort();
+            for path in found.into_iter().filter(|p| p.is_dir() && p.to_str().is_some()) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                rows.push(place(name, &path, "Disk"));
+            }
+        }
+        rows.push(place("/".into(), Path::new("/"), "Whole system"));
+        rows
     }
     /// Without a system service for it, passwords aren't saved.
     pub fn protect(_: &str) -> Option<String> {
@@ -341,8 +359,14 @@ mod other {
         false
     }
     pub fn associations_changed() {}
+    /// Shown with the desktop's own dialog tool where there is one, as there may be no terminal.
     pub fn message(title: &str, text: &str) {
         eprintln!("{title}: {text}");
+        let shown = std::process::Command::new("zenity").args(["--error", "--no-markup", "--title", title, "--text", text]).status();
+        // Only when zenity isn't there: closed with its X, it would show the message twice.
+        if shown.is_err() {
+            let _ = std::process::Command::new("kdialog").args(["--title", title, "--error", text]).status();
+        }
     }
 }
 #[cfg(not(windows))]

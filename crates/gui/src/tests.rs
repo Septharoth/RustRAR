@@ -282,6 +282,11 @@ fn other_dialogs() {
     ];
     for (modifiers, k, name) in dialogs {
         key(&mut w, modifiers, k);
+        // Self-extracting archives are made on Windows only, so elsewhere the key opens nothing.
+        if name == "sfx" && !cfg!(windows) {
+            assert!(!w.state().has_dialog(), "{name}");
+            continue;
+        }
         assert!(w.state().has_dialog(), "{name}");
         shot(&mut w, name);
         if name == "settings" {
@@ -337,4 +342,140 @@ fn readme_pictures() {
     let mut w = window(Launch::Browse(Some(path)), Theme::Dark);
     press(&mut w, "Extract To");
     shot(&mut w, "extract-dark");
+}
+
+/// Asked to close twice while a job is still running, the window asks once; Stop ends the job, and
+/// nothing is left half written.
+#[test]
+fn closing_twice_under_work_asks_once_and_leaves_nothing_half_done() {
+    let (dir, path) = archive("a.zip", |_| {});
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("readme.txt"), "mine").unwrap();
+    let mut w = window(Launch::Browse(Some(path.clone())), Theme::Light);
+    let ctx = w.ctx.clone();
+    let job = crate::dialogs::ExtractJob {
+        archives: vec![path],
+        dest: out.clone(),
+        options: rustrar_core::ops::extract::ExtractOptions::default(),
+        relative: false,
+        subfolder: crate::settings::Subfolder::Never,
+        reveal: false,
+    };
+    w.state_mut().start_extract(&ctx, job);
+    // It waits for the answer about readme.txt, so it is still running.
+    settle(&mut w);
+    assert!(w.state().is_busy());
+    for _ in 0..2 {
+        w.input_mut().viewports.entry(eframe::egui::ViewportId::ROOT).or_default().events.push(eframe::egui::ViewportEvent::Close);
+        w.run_steps(2);
+    }
+    assert_eq!(w.get_all_by_label_contains("Stop it and close?").count(), 1);
+    w.get_by_role_and_label(Role::Button, "Stop").click();
+    let start = Instant::now();
+    while w.state().is_busy() {
+        w.run_steps(1);
+        assert!(start.elapsed() < Duration::from_secs(30), "the job doesn't stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read_to_string(out.join("readme.txt")).unwrap(), "mine");
+    let half: Vec<_> = walk(&out).into_iter().filter(|p| p.to_string_lossy().ends_with(".tmp")).collect();
+    assert!(half.is_empty(), "{half:?}");
+}
+
+fn walk(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        }
+        found.push(path);
+    }
+    found
+}
+
+/// Names that aren't UTF-8 can only be shown changed. Two of them must never be taken for each other,
+/// nor for a real name that holds the replacement mark.
+#[cfg(unix)]
+#[test]
+fn names_that_are_not_utf8_are_never_mistaken() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xff.txt"));
+    let two = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xfe.txt"));
+    let real = dir.path().join("a\u{FFFD}.txt");
+    for (path, text) in [(&one, "one"), (&two, "two"), (&real, "real")] {
+        fs::write(path, text).unwrap();
+    }
+    let mut w = window(Launch::Browse(Some(dir.path().to_path_buf())), Theme::Light);
+    // Only the real name is listed, and the window says that two were left out.
+    let names: Vec<String> = w.state().browser.rows.iter().filter(|r| !r.is_up).map(|r| r.name.clone()).collect();
+    assert_eq!(names, ["a\u{FFFD}.txt"]);
+    assert!(w.state().browser.error.as_deref().is_some_and(|e| e.starts_with("2 names")), "{:?}", w.state().browser.error);
+    shot(&mut w, "names-left-out");
+    // Chosen some other way, as from a file manager, they are refused before anything happens.
+    w.state_mut().ask_add(vec![one.clone()], None);
+    w.state_mut().ask_extract(vec![two.clone()]);
+    // Each choice gets its own refusal, one after the other, and nothing else opens.
+    for _ in 0..2 {
+        settle(&mut w);
+        w.get_by_label_contains("isn't valid UTF-8");
+        // Named with its bytes written out, never like the real file.
+        assert!(w.query_by_label_contains("\\xFF.txt").is_some() || w.query_by_label_contains("\\xFE.txt").is_some());
+        shot(&mut w, "names-refused");
+        press(&mut w, "Close");
+    }
+    assert!(w.query_by_label_contains("isn't valid UTF-8").is_none());
+    // And the job itself takes neither of them, nor the real file in their place.
+    let target = dir.path().join("out.zip");
+    let ctx = w.ctx.clone();
+    w.state_mut().start_add(&ctx, target.clone(), vec![one.clone(), two.clone()], AddOptions::default(), ScanOptions::default());
+    settle(&mut w);
+    assert!(!target.exists());
+    for (path, text) in [(&one, "one"), (&two, "two"), (&real, "real")] {
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+/// A plain TAR with the given names, each file holding its own name, as other programs write it.
+fn tar_with(names: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", name.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar\000");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend(h);
+        out.extend(*name);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend([0u8; 1024]);
+    out
+}
+
+/// Converting in the window with "delete the original": every file of a TAR with names in an old encoding is in the new archive,
+/// and only then is the old one removed.
+#[cfg(unix)]
+#[test]
+fn converting_in_the_window_keeps_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("odd.tar");
+    fs::write(&path, tar_with(&[b"caf\xe9.txt", b"plain.txt", b"ordner_\xfc/brief.txt"])).unwrap();
+    let mut w = window(Launch::Browse(Some(dir.path().to_path_buf())), Theme::Light);
+    let ctx = w.ctx.clone();
+    w.state_mut().start_convert(&ctx, vec![path.clone()], rustrar_core::format::Target::Zip, 5, true);
+    settle(&mut w);
+    let zip = dir.path().join("odd.zip");
+    let archive = read::open(&zip, None, &Quiet).unwrap();
+    let files = archive.entries().iter().filter(|e| !e.is_dir).count();
+    assert_eq!(files, 3, "{:?}", archive.entries().iter().map(|e| &e.path).collect::<Vec<_>>());
 }

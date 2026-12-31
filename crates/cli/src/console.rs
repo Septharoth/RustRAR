@@ -75,7 +75,8 @@ impl Console {
 
     fn paint(&self) {
         let mut line = self.line.lock().unwrap();
-        let mut name = self.control.current();
+        // Cleaned first, so that shortening can't cut an escape code in half.
+        let mut name = printable(&self.control.current()).into_owned();
         if name.chars().count() > 60 {
             let tail: Vec<char> = name.chars().rev().take(57).collect();
             name = format!("...{}", tail.into_iter().rev().collect::<String>());
@@ -104,12 +105,13 @@ impl Console {
     pub fn error(&self, text: impl std::fmt::Display) {
         let mut line = self.line.lock().unwrap();
         self.erase(&mut line);
+        let text = printable(&text.to_string()).into_owned();
         if let Some(log) = &self.log {
             let now = time::long(Some(std::time::SystemTime::now()));
             let _ = writeln!(log.lock().unwrap(), "{now}  {text}");
         }
         if !self.quiet || self.errors_to_stderr {
-            eprintln!("{text}");
+            to_stderr(&text);
         }
     }
 
@@ -141,11 +143,29 @@ impl Console {
     }
 }
 
+/// Names and comments come from the archive, and control characters in them could move the
+/// cursor, change colours or hide text in a terminal. They are shown as `?`.
+pub fn printable(text: &str) -> std::borrow::Cow<'_, str> {
+    let hidden = |c: char| {
+        c.is_control() && c != '\n' && c != '\t' || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    if text.chars().any(hidden) {
+        text.chars().map(|c| if hidden(c) { '?' } else { c }).collect::<String>().into()
+    } else {
+        text.into()
+    }
+}
+
 /// A closed pipe, such as `rustrar l x | head`, just ends the program.
 pub fn print_line(text: &str) {
-    if writeln!(std::io::stdout(), "{text}").is_err() {
+    if writeln!(std::io::stdout(), "{}", printable(text)).is_err() {
         std::process::exit(0);
     }
+}
+
+/// Everything for stderr goes through here, cleaned like [`print_line`].
+pub fn to_stderr(text: &str) {
+    eprintln!("{}", printable(text));
 }
 
 impl Host for Console {
@@ -175,7 +195,7 @@ impl Host for Console {
         let size = |s: Option<u64>| s.map_or("unknown size".into(), |s| format!("{s} bytes"));
         eprintln!(
             "\nWould you like to replace the existing file {}\n{:>16}, modified on {}\nwith a new one\n{:>16}, modified on {}",
-            q.path.display(),
+            printable(&q.path.display().to_string()),
             size(Some(q.existing_size)),
             time::long(q.existing_modified),
             size(q.new_size),
@@ -218,7 +238,7 @@ impl Host for Console {
         if q.retry {
             eprintln!("The password is incorrect.");
         }
-        let prompt = format!("Enter password (will not be echoed) for {}: ", q.archive.display());
+        let prompt = format!("Enter password (will not be echoed) for {}: ", printable(&q.archive.display().to_string()));
         let answer = rpassword::prompt_password(prompt).ok();
         self.asking.store(false, Relaxed);
         answer

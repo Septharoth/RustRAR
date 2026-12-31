@@ -490,3 +490,186 @@ fn wiping_a_link_removes_only_the_link() {
     assert!(s.path("link.txt").symlink_metadata().is_err());
     assert_eq!(std::fs::read_to_string(s.path("real.txt")).unwrap(), "keep me");
 }
+
+#[cfg(unix)]
+#[test]
+fn names_that_are_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let s = setup(&Tree::new());
+    // A TAR made elsewhere keeps such names as bytes; they come out the same.
+    let names: [&[u8]; 3] = [b"caf\xe9.txt", b"caf\xe8.txt", b"dir\xff/inner.txt"];
+    let path = s.path("odd.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    for name in names {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(name.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, OsStr::from_bytes(name), name).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let out = s.path("out");
+    let mut archive = read::open(&path, None, &Quiet).unwrap();
+    let done = unpack(&mut archive, &out, &Quiet).unwrap();
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    for name in names {
+        assert_eq!(std::fs::read(out.join(OsStr::from_bytes(name))).unwrap(), name);
+    }
+    // Adding one is refused rather than stored under a changed name.
+    std::fs::write(s.src.join(OsStr::from_bytes(b"bad\xff.txt")), "x").unwrap();
+    std::fs::write(s.src.join("good.txt"), "y").unwrap();
+    let files = files_in(&s.src);
+    assert!(files.iter().all(|f| !f.name.contains(char::REPLACEMENT_CHARACTER)), "{files:?}");
+    assert!(files.iter().any(|f| f.name == "good.txt"));
+    // Converting keeps every file, under its readable name, which is all ZIP and 7Z can hold.
+    let zip = s.path("odd.zip");
+    let options = AddOptions { write: to(Target::Zip), ..Default::default() };
+    let (added, lost) = convert(&path, &zip, None, &options, false, &Quiet, &Control::new()).unwrap();
+    assert_eq!(lost, 0);
+    let converted = read::open(&zip, None, &Quiet).unwrap();
+    let names: Vec<&str> = converted.entries().iter().filter(|e| !e.is_dir).map(|e| e.path.as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?} ({} added)", added.added);
+    assert!(names.iter().all(|n| !n.contains(char::REPLACEMENT_CHARACTER)), "{names:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rights_follow_the_umask_and_never_set_the_special_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup(&Tree::new());
+    let path = s.path("rights.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    for (name, mode) in [("open.sh", 0o777), ("setuid", 0o4755), ("mine", 0o600)] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(mode);
+        tar.append_data(&mut header, name, &b"x"[..]).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let umask = status.lines().find_map(|l| l.strip_prefix("Umask:")).map_or(0o022, |l| u32::from_str_radix(l.trim(), 8).unwrap());
+    let out = s.path("out");
+    unpack(&mut read::open(&path, None, &Quiet).unwrap(), &out, &Quiet).unwrap();
+    let mode = |n: &str| std::fs::metadata(out.join(n)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("open.sh"), 0o777 & !umask);
+    assert_eq!(mode("setuid"), 0o755 & !umask);
+    assert_eq!(mode("mine"), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn pipes_and_sockets_are_left_out() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.src.join("good.txt"), "y").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(s.src.join("socket")).unwrap();
+    let names: Vec<String> = files_in(&s.src).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["good.txt"]);
+}
+
+/// A small archive that claims a huge file is refused before anything is written, so it can't fill
+/// the disk, and leaves nothing behind, nor touches a file of that name that was there before.
+#[test]
+fn a_false_size_leaves_nothing_behind() {
+    let s = setup(&Tree::new());
+    let path = s.path("lie.tar");
+    let mut header = tar::Header::new_gnu();
+    header.set_path("lie").unwrap();
+    header.set_size(1 << 50);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let mut bytes = header.as_bytes().to_vec();
+    bytes.extend([7u8; 2048]);
+    std::fs::write(&path, bytes).unwrap();
+    for before in [None, Some("mine")] {
+        let out = s.path(if before.is_some() { "out2" } else { "out1" });
+        std::fs::create_dir_all(&out).unwrap();
+        if let Some(text) = before {
+            std::fs::write(out.join("lie"), text).unwrap();
+        }
+        let mut archive = read::open(&path, None, &Quiet).unwrap();
+        let failed = match unpack(&mut archive, &out, &Quiet) {
+            Ok(done) => !done.errors.is_empty(),
+            Err(_) => true,
+        };
+        assert!(failed);
+        let left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+        match before {
+            None => assert!(left.is_empty(), "{left:?}"),
+            Some(text) => {
+                assert_eq!(left.len(), 1, "{left:?}");
+                assert_eq!(std::fs::read_to_string(out.join("lie")).unwrap(), text);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_an_archive_keeps_its_rights_and_its_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup(&expected());
+    let path = s.create("private.zip", to(Target::Zip));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = s.path("link.zip");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let archive = read::open(&link, None, &Quiet).unwrap();
+    add::rename(archive, &[("hello.txt".into(), "bye.txt".into())], &to(Target::Zip), &Quiet, &Control::new()).unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "the link was replaced by a file");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(unpack_path(&path, None).contains_key("bye.txt"));
+    // Also when the new version is written elsewhere first, possibly on another disk.
+    let work = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let options = AddOptions { write: WriteOptions { work_dir: Some(work.path().into()), ..to(Target::Zip) }, ..Default::default() };
+    std::fs::write(s.src.join("more.txt"), "more").unwrap();
+    add(&path, files_in(&s.src), &options, &Quiet, &Control::new()).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    // A new archive gets the usual rights, as any new file.
+    let fresh = s.create("fresh.zip", to(Target::Zip));
+    let usual = std::fs::metadata(s.src.join("more.txt")).unwrap().permissions().mode() & 0o777;
+    assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, usual);
+}
+
+#[cfg(unix)]
+#[test]
+fn converting_keeps_links_that_may_not_be_unpacked() {
+    let s = setup(&Tree::new());
+    let path = s.path("links.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(5);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, "file.txt", &b"hello"[..]).unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    tar.append_link(&mut header, "absolute", "/usr/share/doc").unwrap();
+    tar.into_inner().unwrap();
+    let out = s.path("links.zip");
+    let options = AddOptions { write: to(Target::Zip), ..Default::default() };
+    let (_, lost) = convert(&path, &out, None, &options, false, &Quiet, &Control::new()).unwrap();
+    assert_eq!(lost, 0);
+    let archive = read::open(&out, None, &Quiet).unwrap();
+    let link = archive.entries().iter().find(|e| e.path == "absolute").expect("the link is in the new archive");
+    assert!(matches!(&link.link, Some(rustrar_core::Link::Symbolic(t)) if t == "/usr/share/doc"), "{:?}", link.link);
+    assert!(archive.entries().iter().any(|e| e.path == "file.txt"));
+}
+
+/// Off Windows, names that differ only in case are two files, also through adding and unpacking.
+#[cfg(unix)]
+#[test]
+fn names_that_differ_in_case_stay_two_files() {
+    let s = setup(&Tree::new());
+    std::fs::write(s.src.join("README"), "upper").unwrap();
+    std::fs::write(s.src.join("readme"), "lower").unwrap();
+    for target in [Target::Zip, Target::SevenZip, Target::Tar] {
+        let path = s.path(&format!("case.{}", target.extension()));
+        add(&path, files_in(&s.src), &AddOptions { write: to(target), ..Default::default() }, &Quiet, &Control::new()).unwrap();
+        let out = s.path(&format!("out-{}", target.extension()));
+        let mut archive = read::open(&path, None, &Quiet).unwrap();
+        let all = (0..archive.entries().len()).collect();
+        // Asking, with nobody to answer yes: had they been taken for one, the second would be left out.
+        extract(&mut archive, &all, &out, &ExtractOptions::default(), &Quiet, &Control::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("README")).unwrap(), "upper", "{target:?}");
+        assert_eq!(std::fs::read_to_string(out.join("readme")).unwrap(), "lower", "{target:?}");
+    }
+}

@@ -284,9 +284,9 @@ pub fn create(files: &[PathBuf], out: &Path, percent: u32, control: &Control) ->
         critical.extend(packet(&set, IFSC, &body));
     }
 
-    let temp = out.with_extension("par2.tmp");
+    let temp = crate::platform::temp_beside(out);
     let result = (|| -> Result<()> {
-        let mut file = BufWriter::with_capacity(1 << 20, File::create(&temp).at(&temp)?);
+        let mut file = BufWriter::with_capacity(1 << 20, crate::platform::create_new(&temp).at(&temp)?);
         file.write_all(&critical).at(&temp)?;
         // As many recovery slices per pass as fit in memory.
         let budget = (crate::platform::free_memory() / 3).clamp(64 << 20, 8 << 30);
@@ -760,10 +760,11 @@ pub fn repair(path: &Path, out_dir: Option<&Path>, control: &Control) -> Result<
             continue;
         }
         let name = l.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let target = if l.path.exists() { out_dir.join(format!("fixed.{name}")) } else { out_dir.join(name) };
-        let target = if target.exists() { crate::names::unused(&target) } else { target };
+        let taken = |p: &Path| p.symlink_metadata().is_ok();
+        let target = if taken(&l.path) { out_dir.join(format!("fixed.{name}")) } else { out_dir.join(name) };
+        let target = if taken(&target) { crate::names::unused(&target) } else { target };
         let mut source = File::open(&l.path).ok();
-        let mut out = BufWriter::with_capacity(1 << 20, File::create(&target).at(&target)?);
+        let mut out = BufWriter::with_capacity(1 << 20, crate::platform::create_new(&target).at(&target)?);
         let mut hash = Md5::new();
         let mut buf = vec![0u8; slice];
         for (i, place) in l.slices.iter().enumerate() {

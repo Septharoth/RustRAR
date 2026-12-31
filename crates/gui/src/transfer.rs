@@ -1,5 +1,6 @@
 //! Files on the clipboard, and dragged to other programs.
 
+#[cfg(any(windows, test))]
 use std::path::PathBuf;
 
 /// The list of files as Explorer passes it around: a header, then names that end in zeros.
@@ -269,7 +270,38 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::*;
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
+mod other {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+
+    /// The clipboard serves what was copied for as long as the program runs, so it is kept.
+    fn clipboard() -> Option<std::sync::MutexGuard<'static, arboard::Clipboard>> {
+        static CLIPBOARD: OnceLock<Option<Mutex<arboard::Clipboard>>> = OnceLock::new();
+        CLIPBOARD.get_or_init(|| arboard::Clipboard::new().ok().map(Mutex::new)).as_ref()?.lock().ok()
+    }
+    pub fn copy(paths: &[PathBuf]) -> bool {
+        clipboard().is_some_and(|mut c| c.set().file_list(paths).is_ok())
+    }
+    pub fn paste() -> Vec<PathBuf> {
+        clipboard().and_then(|mut c| c.get().file_list().ok()).unwrap_or_default()
+    }
+    /// egui tells about Ctrl+V itself here.
+    pub fn paste_keys() -> bool {
+        false
+    }
+    pub fn drag(_: &[PathBuf], _: bool, _: impl FnOnce() -> bool) {}
+    pub struct Progress;
+    impl Progress {
+        pub fn new(_: &str) -> Self {
+            Progress
+        }
+        pub fn update(&self, _: &str, _: u64, _: u64) -> bool {
+            true
+        }
+    }
+}
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 mod other {
     use std::path::PathBuf;
     pub fn copy(_: &[PathBuf]) -> bool {
@@ -298,6 +330,23 @@ pub use other::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a desktop to talk to, so it does nothing without one.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn files_round_trip_through_the_clipboard() {
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        // Only files that exist can be offered.
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = ["one file.txt", "two"].iter().map(|n| dir.path().canonicalize().unwrap().join(n)).collect();
+        for p in &paths {
+            std::fs::write(p, "x").unwrap();
+        }
+        assert!(copy(&paths));
+        assert_eq!(paste(), paths);
+    }
 
     #[test]
     fn lists_of_files() {

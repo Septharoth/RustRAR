@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Extract here
+Comment=Extract the selected archives here
+Exec="@BIN@/rustrar-gui" extract --smart %F
+Icon-Name=rustrar
+Selection=notnone
+Extensions=zip;zipx;7z;rar;tar;gz;tgz;bz2;tbz2;xz;txz;zst;tzst;lz4;lz;z;cab;arj;lzh;lha;iso;uue;001;
+Quote=double

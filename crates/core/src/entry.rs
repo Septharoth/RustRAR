@@ -17,6 +17,9 @@ pub enum Link {
 pub struct Entry {
     /// `/`-separated, without a trailing slash. As stored: not safe to use as a path.
     pub path: String,
+    /// The stored name as bytes, when they aren't UTF-8 and `path` could only guess at them.
+    /// Unix systems can create such names as they are.
+    pub raw_path: Option<Vec<u8>>,
     pub is_dir: bool,
     /// Unknown for some single-file streams.
     pub size: Option<u64>,

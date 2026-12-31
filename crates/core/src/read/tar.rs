@@ -80,13 +80,15 @@ impl TarReader {
 
 fn convert<R: Read>(e: &tar::Entry<'_, R>) -> std::io::Result<Entry> {
     let header = e.header();
-    let path = crate::names::decode(&e.path_bytes());
+    let bytes = e.path_bytes();
+    let path = crate::names::decode(&bytes);
     let kind = header.entry_type();
     let target = || e.link_name_bytes().map(|b| crate::names::decode(&b)).unwrap_or_default();
     let is_dir = kind == EntryType::Directory || path.ends_with('/');
     let size = if kind.is_file() || kind == EntryType::GNUSparse || kind == EntryType::Continuous { e.size() } else { 0 };
     Ok(Entry {
         path: path.trim_start_matches("./").trim_end_matches('/').to_string(),
+        raw_path: std::str::from_utf8(&bytes).is_err().then(|| crate::names::trim_raw(&bytes).to_vec()),
         is_dir,
         size: Some(size),
         packed: Some(size),

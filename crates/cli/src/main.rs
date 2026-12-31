@@ -71,12 +71,17 @@ Default switches can be set in the RUSTRAR environment variable.
 ";
 
 fn main() {
-    let arguments: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(bad) = arguments.iter().find(|a| a.to_str().is_none()) {
+        console::to_stderr(&format!("{bad:?}: names that aren't valid UTF-8 can't be used on the command line yet"));
+        std::process::exit(7);
+    }
+    let arguments: Vec<String> = arguments.into_iter().filter_map(|a| a.into_string().ok()).collect();
     let defaults = std::env::var("RUSTRAR").ok();
     let args = match Args::parse(&arguments, defaults.as_deref()) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{e}");
+            console::to_stderr(&e.to_string());
             std::process::exit(7);
         }
     };
@@ -92,7 +97,7 @@ fn main() {
     let console = match Console::new(&args, control) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            console::to_stderr(&e.to_string());
             std::process::exit(9);
         }
     };
@@ -122,7 +127,9 @@ fn run(mut args: Args, console: &Arc<Console>) -> Result<i32> {
     let lower = command.to_ascii_lowercase();
     match lower.as_str() {
         "" | "?" | "h" | "help" => {
-            console::print_line(&format!("\nRustRAR {}   Free and open source\n\n{HELP}", rustrar_core::VERSION));
+            // Folders end with `/` outside Windows.
+            let help = if cfg!(windows) { HELP.to_string() } else { HELP.replace("<folder\\>", "<folder/>") };
+            console::print_line(&format!("\nRustRAR {}   Free and open source\n\n{help}", rustrar_core::VERSION));
             Ok(0)
         }
         "a" | "u" | "f" | "m" | "mf" => {
@@ -478,8 +485,9 @@ fn create(mut args: Args, console: &Arc<Console>) -> Result<i32> {
         if args.files.is_empty() {
             args.files.push("*".into());
         }
+        args.files = args.files.iter().map(|f| args::native(f)).collect();
         args.scan.skip = vec![path.clone(), par2::path_for(&path)];
-        let (files, e) = ops::scan::scan(&args.files, &args.scan, &**console)?;
+        let (files, e) = ops::scan::scan_with(&args.files, &args.scan, &**console, &console.control)?;
         errors = e;
         files
     };
@@ -537,7 +545,11 @@ fn extract(args: Args, console: &Arc<Console>) -> Result<i32> {
         if wanted.is_empty() {
             console.error("No files to extract");
             if args.dest.is_none() && args.files.last().is_some_and(|f| !mask::has_wildcard(f)) {
-                console.error("To extract to a folder, end its name with a backslash");
+                console.error(if cfg!(windows) {
+                    "To extract to a folder, end its name with a backslash"
+                } else {
+                    "To extract to a folder, end its name with a slash"
+                });
             }
             return Ok(NO_FILES);
         }
@@ -617,7 +629,7 @@ fn print(args: Args, console: &Arc<Console>) -> Result<i32> {
                 if matches!(error, Error::Cancelled) {
                     return Err(error);
                 }
-                eprintln!("{}: {error}", e.path);
+                console::to_stderr(&format!("{}: {error}", e.path));
                 self.1 = self.1.max(error.exit_code());
             }
             Ok(())
@@ -794,6 +806,13 @@ fn benchmark(args: &Args, console: &Arc<Console>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_cant_drive_the_terminal() {
+        assert_eq!(console::printable("plain\nname\tok"), "plain\nname\tok");
+        assert_eq!(console::printable("bad\u{1b}[2Jname\r"), "bad?[2Jname?");
+        assert_eq!(console::printable("evil\u{202e}txt.exe"), "evil?txt.exe");
+    }
 
     #[test]
     fn renames_by_mask() {

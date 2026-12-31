@@ -12,6 +12,8 @@ use crate::error::{Error, Result};
 use crate::format::Format;
 use crate::source::Source;
 
+/// How deep folders are read.
+const MAX_DEPTH: usize = 255;
 const SECTOR: u64 = 2048;
 
 pub struct IsoReader {
@@ -83,6 +85,15 @@ impl IsoReader {
     ) -> Result<()> {
         // A folder that contains itself would never end.
         if !visited.insert(start) || size > 1 << 28 {
+            return Ok(());
+        }
+        // A made-up image can nest folders deeply enough to run out of stack. No system can
+        // create paths that deep anyway.
+        if parent.matches('/').count() >= MAX_DEPTH {
+            let warning = format!("Folders nested deeper than {MAX_DEPTH} levels are left out");
+            if !self.info.warnings.contains(&warning) {
+                self.info.warnings.push(warning);
+            }
             return Ok(());
         }
         let data = self.source.read_at(start * SECTOR, size as usize)?;

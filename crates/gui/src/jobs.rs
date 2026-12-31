@@ -8,7 +8,7 @@ use rustrar_core::control::{Control, Host};
 use rustrar_core::format::Target;
 use rustrar_core::ops::add::{self, AddOptions};
 use rustrar_core::ops::repair::Repaired;
-use rustrar_core::ops::scan::{ScanOptions, scan};
+use rustrar_core::ops::scan::{ScanOptions, scan_with};
 use rustrar_core::ops::{self};
 use rustrar_core::read::{self, Archive};
 use rustrar_core::sfx::SfxConfig;
@@ -75,6 +75,9 @@ impl App {
     }
 
     pub fn open_archive(&mut self, ctx: &egui::Context, path: PathBuf, nested: bool) {
+        if let Some(e) = crate::app::unreadable([&path]) {
+            return self.fail("Open", &e);
+        }
         self.nested = nested;
         let subject = path.clone();
         let work = move |host: &UiHost, _: &Control| {
@@ -215,8 +218,9 @@ impl App {
         let showing = self.release(&path);
         let subject = path.clone();
         self.start(ctx, "Creating archive", &subject, move |host, control| {
-            let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
-            let (found, _) = scan(&list, &scan_options, host)?;
+            let list: Option<Vec<String>> = files.iter().map(|f| f.to_str().map(String::from)).collect();
+            let list = list.ok_or_else(|| Error::other(crate::app::unreadable(&files).unwrap_or_default()))?;
+            let (found, left_out) = scan_with(&list, &scan_options, host, control)?;
             if found.is_empty() {
                 return Err(Error::other("There are no files to add"));
             }
@@ -228,6 +232,11 @@ impl App {
                 "The archive is up to date".to_string()
             } else {
                 format!("{} added, {}{volumes}", done.added, crate::browser::size_text(done.size))
+            };
+            // Said in the message too, not only in the list below it.
+            let message = match left_out {
+                0 => message,
+                n => format!("{message}; {n} couldn't be added"),
             };
             Ok(Outcome {
                 message,
@@ -359,9 +368,10 @@ impl App {
                     ops::convert::convert(path, &to, password.as_deref(), &options, false, host, control)
                 });
                 match result {
-                    Ok(_) => {
+                    Ok((_, lost)) => {
                         done += 1;
-                        if remove {
+                        // The original goes only when nothing of it was left behind.
+                        if remove && lost == 0 {
                             for volume in read::volumes(path) {
                                 if let Err(e) = trash::delete(&volume) {
                                     problems.push(format!("{}: {e}", volume.display()));
@@ -564,7 +574,12 @@ impl App {
             }
         }
         let paths = self.chosen_paths(&folder);
-        let text = if crate::transfer::copy(&paths) { "Copied. Paste the files where you need them" } else { "The clipboard is not available" };
+        let text = match crate::transfer::copy(&paths) {
+            // The desktop asks RustRAR for the files when they are pasted, from its own folder.
+            true if cfg!(windows) => "Copied. Paste the files where you need them",
+            true => "Copied. Paste the files before closing RustRAR: they come from it",
+            false => "The clipboard is not available",
+        };
         self.say(text);
     }
 

@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use super::Selection;
-use crate::control::{Event, Host};
+use crate::control::{Control, Event, Host};
 use crate::error::{Error, PathContext, Result};
 use crate::mask;
 use crate::platform;
@@ -61,8 +61,19 @@ pub struct ScanOptions {
 
 /// Collects what `arguments` name. Problems with single files are reported and passed over.
 pub fn scan(arguments: &[String], options: &ScanOptions, host: &dyn Host) -> Result<(Vec<SourceFile>, usize)> {
-    let mut scan = Scan { options, host, files: Vec::new(), errors: 0, left_out: 0 };
+    scan_with(arguments, options, host, &Control::new())
+}
+
+/// [`scan`] that stops when the job is cancelled, which matters for large folders.
+pub fn scan_with(
+    arguments: &[String],
+    options: &ScanOptions,
+    host: &dyn Host,
+    control: &Control,
+) -> Result<(Vec<SourceFile>, usize)> {
+    let mut scan = Scan { options, host, control, files: Vec::new(), errors: 0, left_out: 0 };
     for argument in arguments {
+        control.check()?;
         scan.argument(argument)?;
     }
     // The same file may be named twice, such as by overlapping masks.
@@ -74,6 +85,7 @@ pub fn scan(arguments: &[String], options: &ScanOptions, host: &dyn Host) -> Res
 struct Scan<'a> {
     options: &'a ScanOptions,
     host: &'a dyn Host,
+    control: &'a Control,
     files: Vec<SourceFile>,
     errors: usize,
     /// Folders that a wildcard matched, but that need -r.
@@ -140,6 +152,7 @@ impl Scan<'_> {
     }
 
     fn folder(&mut self, folder: &Path, root: &Path, mask: Option<&str>, deep: bool) -> Result<()> {
+        self.control.check()?;
         let mut entries: Vec<_> = match std::fs::read_dir(folder) {
             Ok(entries) => entries.filter_map(|e| e.ok()).collect(),
             Err(e) => {
@@ -151,6 +164,7 @@ impl Scan<'_> {
         };
         entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
         for entry in entries {
+            self.control.check()?;
             // "." was only added to have something to open.
             let path = if folder == Path::new(".") && root.as_os_str().is_empty() {
                 PathBuf::from(entry.file_name())
@@ -163,6 +177,14 @@ impl Scan<'_> {
             let is_dir = if is_link { path.is_dir() } else { entry.file_type().is_ok_and(|t| t.is_dir()) };
             if is_dir && !deep {
                 self.left_out += matches as usize;
+                continue;
+            }
+            // It would be stored as an empty folder, since links to folders aren't followed.
+            if is_dir && is_link && !self.options.links {
+                if matches {
+                    let text = format!("{}: a link to a folder is left out. -ol stores it as a link", path.display());
+                    self.host.event(Event::Info(text));
+                }
                 continue;
             }
             if matches {
@@ -230,6 +252,13 @@ impl Scan<'_> {
         file.name = self.name(path, root);
         if file.name.is_empty() {
             return true;
+        }
+        // Such a name could only be stored changed, and two could become one, so it isn't stored.
+        if path.to_str().is_none() && file.name.contains(char::REPLACEMENT_CHARACTER) {
+            self.errors += 1;
+            let e = Error::other("The name isn't valid UTF-8, so it can't be stored as it is");
+            self.host.event(Event::File { verb: "Adding", name: &file.name, result: Err(&e) });
+            return false;
         }
         let selected = self.allowed(path, root, file.is_dir, file.size, file.modified);
         let attributes = file.attributes.unwrap_or(0);
@@ -311,6 +340,57 @@ mod tests {
 
     fn names(arguments: &[String], options: &ScanOptions) -> Vec<String> {
         scan(arguments, options, &Quiet).unwrap().0.into_iter().map(|f| f.name).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_is_not_stored_as_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real/a.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("alias")).unwrap();
+        let root = format!("{}/", dir.path().display());
+        let options = ScanOptions { recurse: Recurse::Always, paths: StorePaths::WithoutBase, ..Default::default() };
+        assert_eq!(names(&[root.clone()], &options), ["real", "real/a.txt"]);
+        let links = ScanOptions { links: true, ..options };
+        assert_eq!(names(&[root], &links), ["alias", "real", "real/a.txt"]);
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let control = Control::new();
+        control.cancel();
+        let options = ScanOptions { recurse: Recurse::Always, ..Default::default() };
+        let result = scan_with(&[format!("{}/", dir.path().display())], &options, &Quiet, &control);
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    /// Cancelled in the middle, as by the window's Stop button, it stops at the next file.
+    #[cfg(unix)]
+    #[test]
+    fn a_scan_stops_when_cancelled_in_the_middle() {
+        struct StopOnFirst<'a>(&'a Control, std::sync::atomic::AtomicUsize);
+        impl crate::control::Host for StopOnFirst<'_> {
+            fn event(&self, _: crate::control::Event<'_>) {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.0.cancel();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        // First in order, and it says something: a link to a folder, left out without -ol.
+        std::os::unix::fs::symlink("folder", dir.path().join("a link")).unwrap();
+        for n in 0..200 {
+            std::fs::write(dir.path().join(format!("b{n:03}.txt")), "x").unwrap();
+        }
+        let control = Control::new();
+        let host = StopOnFirst(&control, Default::default());
+        let options = ScanOptions { recurse: Recurse::Always, ..Default::default() };
+        let result = scan_with(&[format!("{}/", dir.path().display())], &options, &host, &control);
+        assert!(matches!(result, Err(Error::Cancelled)), "{:?}", result.map(|r| r.0.len()));
+        assert_eq!(host.1.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

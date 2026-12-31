@@ -11,6 +11,7 @@ pub const SYSTEM: u32 = 0x4;
 pub const DIRECTORY: u32 = 0x10;
 pub const ARCHIVE: u32 = 0x20;
 /// The attributes worth restoring. The rest describe how the file system stored the file.
+#[cfg(windows)]
 const RESTORABLE: u32 = READ_ONLY | HIDDEN | SYSTEM | ARCHIVE | 0x2000;
 
 /// Restores times, then attributes: a read-only file wouldn't accept new times.
@@ -49,11 +50,24 @@ pub fn set_metadata(
         use std::os::unix::fs::PermissionsExt;
         let _ = (attributes, created);
         if let Some(m) = mode.filter(|m| m & 0o777 != 0) {
-            // Never restore setuid, setgid or sticky from an archive.
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777))?;
+            // Never restore setuid, setgid or sticky from an archive, nor more than the user's
+            // umask allows, as other unpackers do.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m & 0o777 & !umask()))?;
         }
     }
     Ok(())
+}
+
+/// The rights new files don't get, read once. Asking the system for it would change it for a
+/// moment, which other threads could notice.
+#[cfg(unix)]
+pub(crate) fn umask() -> u32 {
+    static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *UMASK.get_or_init(|| {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
+        line.and_then(|l| u32::from_str_radix(l.trim(), 8).ok()).unwrap_or(0o022)
+    })
 }
 
 #[cfg(windows)]
@@ -160,11 +174,43 @@ pub fn free_space(path: &Path) -> Option<u64> {
         };
         (ok != 0).then_some(free)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let existing = path.ancestors().find(|p| p.is_dir())?;
+        let name = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a zero-terminated name and a buffer of the right type.
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(name.as_ptr(), &mut stats) } != 0 {
+            return None;
+        }
+        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         None
     }
+}
+
+/// Gives a new file its full size at once, so that a full disk shows before writing and the file
+/// isn't scattered. Where the system can't reserve the space, the size is only set.
+pub fn reserve(file: &File, size: u64) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(length) = libc::off_t::try_from(size) else { return file.set_len(size) };
+        // Not posix_fallocate: where the disk can't reserve, it writes every block itself instead.
+        // SAFETY: an open file and a length that fits.
+        if unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, length) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) {
+            return Err(error);
+        }
+    }
+    file.set_len(size)
 }
 
 /// Memory that can be used without swapping.
@@ -207,6 +253,52 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
 }
 
+/// RustRAR's own folder for temporary files, which only this user can enter. On Unix the
+/// temporary folder is shared by all users, so this one is made with rights 0700 and checked.
+pub fn private_temp() -> io::Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no preconditions and can't fail.
+        let uid = unsafe { libc::getuid() };
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        let folder = match runtime.filter(|p| p.is_absolute() && p.is_dir()) {
+            Some(base) => base.join("RustRAR"),
+            None => std::env::temp_dir().join(format!("RustRAR-{uid}")),
+        };
+        private_folder(folder, uid)
+    }
+    #[cfg(not(unix))]
+    Ok(std::env::temp_dir().join("RustRAR"))
+}
+
+/// Makes `folder` with rights 0700, or accepts it if it is already exactly that.
+#[cfg(unix)]
+fn private_folder(folder: std::path::PathBuf, uid: u32) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(&folder)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other(format!("{} isn't a private folder of this user", folder.display())));
+    }
+    Ok(folder)
+}
+
+/// Creates a file that must not exist yet, so that nothing is written through a link or over a
+/// file that happens to have the name.
+pub fn create_new(path: &Path) -> io::Result<File> {
+    File::options().write(true).create_new(true).open(path)
+}
+
+/// A name for a temporary file next to `path`, which nothing else uses.
+pub fn temp_beside(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
+    path.with_file_name(name)
+}
+
 /// Moves a finished file over the old one in a single step.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     clear_read_only(to);
@@ -234,6 +326,33 @@ pub fn symlink(target: &str, link: &Path, dir: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn free_space_and_reserving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(&dir.path().join("not/yet")).is_some_and(|f| f > 0));
+        let path = dir.path().join("big");
+        let file = File::create(&path).unwrap();
+        reserve(&file, 3 << 20).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 3 << 20);
+    }
+
+    #[test]
+    fn the_temporary_folder_is_private() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let uid = std::fs::metadata(dir.path()).unwrap().uid();
+        let made = private_folder(dir.path().join("mine"), uid).unwrap();
+        assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(private_folder(made.clone(), uid).is_ok(), "accepted again");
+        let open = dir.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_folder(open, uid).is_err(), "a folder others can enter");
+        std::os::unix::fs::symlink(&made, dir.path().join("link")).unwrap();
+        assert!(private_folder(dir.path().join("link"), uid).is_err(), "a link");
+        assert!(private_folder(dir.path().join("other"), uid + 1).is_err(), "someone else's");
+    }
 
     #[test]
     fn read_only_is_cleared_for_the_owner_only_and_never_through_links() {

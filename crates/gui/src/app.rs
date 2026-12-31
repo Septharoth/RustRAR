@@ -296,7 +296,10 @@ impl App {
         let base = match &self.temp {
             Some(t) => t.clone(),
             None => {
-                let parent = self.settings.temp_folder.clone().unwrap_or_else(|| std::env::temp_dir().join("RustRAR"));
+                let parent = match self.settings.temp_folder.clone() {
+                    Some(folder) => folder,
+                    None => rustrar_core::platform::private_temp()?,
+                };
                 let own = parent.join(format!("view-{:016x}", rand::random::<u64>()));
                 std::fs::create_dir_all(&own)?;
                 self.temp = Some(own.clone());
@@ -365,11 +368,17 @@ impl App {
     }
 
     pub fn ask_add(&mut self, files: Vec<PathBuf>, archive: Option<PathBuf>) {
+        if let Some(e) = unreadable(files.iter().chain(&archive)) {
+            return self.fail("Add", &e);
+        }
         let dialog = self.add_dialog(files, archive);
         self.dialogs.push(Box::new(dialog));
     }
 
     pub fn ask_extract(&mut self, archives: Vec<PathBuf>) {
+        if let Some(e) = unreadable(&archives) {
+            return self.fail("Extract", &e);
+        }
         let path = archives.first().cloned().or_else(|| self.browser.archive.as_ref().map(|a| a.path.clone()));
         let Some(path) = path else { return };
         let folder = path.parent().unwrap_or(Path::new("."));
@@ -414,7 +423,8 @@ impl App {
             Command::ViewInside => self.browser.selected.len() == 1,
             Command::Delete | Command::CopyNames | Command::CopyFiles => some,
             Command::Paste => files,
-            Command::Comment | Command::Sfx => inside,
+            Command::Comment => inside,
+            Command::Sfx => inside && cfg!(windows),
             Command::NewFolder => files && !inside,
             Command::Up => files,
             Command::Back => self.browser.can_go_back(),
@@ -1360,6 +1370,13 @@ impl App {
             return Some(Command::Paste);
         }
         self.paste_held = paste;
+        // Elsewhere egui turns Ctrl+V into a paste of text, or into nothing when only files are there.
+        let ctrl_v = |i: &egui::InputState| {
+            i.events.iter().any(|e| matches!(e, Event::Paste(_))) || i.modifiers.command && i.key_pressed(egui::Key::V)
+        };
+        if !cfg!(windows) && !ctx.egui_wants_keyboard_input() && ctx.input(ctrl_v) {
+            return Some(Command::Paste);
+        }
         // egui turns Ctrl+C into an event of its own.
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy))) {
             return Some(Command::CopyFiles);
@@ -1619,20 +1636,57 @@ fn tool_button(ui: &mut Ui, icon: ImageSource, label: &str, enabled: bool, text:
     if text { response } else { response.on_hover_text(label) }
 }
 
-/// Segoe UI, where there is one, so the window looks at home.
+/// A name that isn't UTF-8 can only be shown changed, so two such names could look alike, or like a real
+/// name that holds the replacement mark. Paths like that are refused before anything is read or written.
+pub fn unreadable<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Option<String> {
+    let path = paths.into_iter().find(|p| p.to_str().is_none())?;
+    // Shown with the odd bytes written out, as `\xFF`, so it can't be taken for a real name with the replacement mark.
+    Some(format!("{path:?}: the name isn't valid UTF-8, so RustRAR can't work with it"))
+}
+
+/// Segoe UI, where there is one, so the window looks at home. Elsewhere egui's own font stays, and a font of
+/// the desktop fills in the arrows and marks that it lacks.
 fn fonts(ctx: &egui::Context) {
-    let Some(windows) = std::env::var_os("WINDIR") else { return };
-    let Ok(data) = std::fs::read(Path::new(&windows).join("Fonts").join("segoeui.ttf")) else { return };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(data).into());
-    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    let segoe = std::env::var_os("WINDIR").and_then(|w| std::fs::read(Path::new(&w).join("Fonts").join("segoeui.ttf")).ok());
+    if let Some(data) = segoe {
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(data).into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    } else if let Some(data) = marks() {
+        fonts.font_data.insert("marks".into(), data.into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("marks".into());
+    } else {
+        return;
+    }
     ctx.set_fonts(fonts);
+}
+
+/// A font with ◄ ► ▲ ▼ › • ×, chosen by fontconfig.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn marks() -> Option<egui::FontData> {
+    let out = std::process::Command::new("fc-match")
+        .args(["--format=%{file}\n%{index}", "sans-serif:charset=d7 2022 203a 25b2 25ba 25bc 25c4"])
+        .output()
+        .ok()?;
+    let out = String::from_utf8(out.stdout).ok()?;
+    let (file, index) = out.split_once('\n')?;
+    let kind = Path::new(file).extension()?.to_str()?.to_ascii_lowercase();
+    if !["ttf", "otf", "ttc"].contains(&kind.as_str()) {
+        return None;
+    }
+    Some(egui::FontData::from_blob(std::sync::Arc::new(std::fs::read(file).ok()?), index.trim().parse().ok()?))
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn marks() -> Option<egui::FontData> {
+    None
 }
 
 /// Files unpacked for viewing by windows that crashed.
 fn clean_old_temp() {
     let old = Duration::from_secs(2 * 24 * 3600);
-    for entry in std::fs::read_dir(std::env::temp_dir().join("RustRAR")).into_iter().flatten().flatten() {
+    let Ok(folder) = rustrar_core::platform::private_temp() else { return };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if entry.file_name().to_string_lossy().starts_with("view-") && age.is_some_and(|a| a > old) {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -1644,8 +1698,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_tasks(&ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() && !self.closing {
+        // Never close under running work: it closes by itself once the work has stopped.
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_busy() && !self.closing {
             self.dialogs.push(Box::new(Confirm {
                 title: "Close RustRAR".into(),
                 text: "An operation is still running. Stop it and close?".into(),

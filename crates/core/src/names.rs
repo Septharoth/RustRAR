@@ -48,6 +48,33 @@ pub fn safe_component(part: &str) -> String {
     name
 }
 
+/// [`safe_relative`] for a name kept as bytes, on systems whose names are bytes.
+#[cfg(unix)]
+pub fn safe_relative_bytes(path: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = PathBuf::new();
+    for (index, part) in path.split(|&b| b == b'/' || b == b'\\').enumerate() {
+        let drive = index == 0 && part.len() == 2 && part[1] == b':';
+        if part.is_empty() || part == b"." || part == b".." || drive {
+            continue;
+        }
+        let part: Vec<u8> = part.iter().map(|&b| if b == 0 { b'_' } else { b }).collect();
+        out.push(std::ffi::OsStr::from_bytes(&part));
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// A stored name without a leading `./` or a closing `/`, as [`crate::Entry::path`] has it.
+pub fn trim_raw(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_prefix(b"./") {
+        bytes = rest;
+    }
+    while let Some(rest) = bytes.strip_suffix(b"/") {
+        bytes = rest;
+    }
+    bytes
+}
+
 /// `file.txt` → `file(1).txt`, the first that doesn't exist.
 pub fn unused(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -174,6 +201,15 @@ mod tests {
         assert_eq!(safe_relative("C:\\Windows\\x"), Some(PathBuf::from("Windows").join("x")));
         assert_eq!(safe_relative("..\\.."), None);
         assert_eq!(safe_relative("a/./b//c"), Some(PathBuf::from("a").join("b").join("c")));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn names_as_bytes_stay_inside() {
+        use std::os::unix::ffi::OsStrExt;
+        let made = safe_relative_bytes(b"../a\xff/./b\\c").unwrap();
+        assert_eq!(made.as_os_str().as_bytes(), b"a\xff/b/c");
+        assert_eq!(safe_relative_bytes(b"/.."), None);
+        assert_eq!(trim_raw(b"./x\xff/"), b"x\xff");
     }
     #[test]
     fn a_typed_name_stays_in_its_folder() {

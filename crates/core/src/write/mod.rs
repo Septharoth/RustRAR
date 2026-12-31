@@ -207,6 +207,10 @@ pub struct SourceFile {
 impl SourceFile {
     pub fn from_path(path: &Path, name: String) -> Result<SourceFile> {
         let meta = std::fs::metadata(path).at(path)?;
+        // Reading a pipe would wait for ever, and a device has no end.
+        if !meta.is_file() && !meta.is_dir() {
+            return Err(Error::File(path.into(), io::Error::other("This is no file or folder, so it is left out")));
+        }
         let (attributes, mode) = crate::platform::attributes(&meta);
         Ok(SourceFile {
             path: path.to_path_buf(),
@@ -297,6 +301,16 @@ pub fn write(
     control: &Control,
 ) -> Result<Written> {
     options.validate()?;
+    // An archive reached through a link is changed where it really is, and keeps its rights.
+    #[cfg(unix)]
+    let real = match dest.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(dest).unwrap_or(dest.into()),
+        _ => dest.to_path_buf(),
+    };
+    #[cfg(unix)]
+    let dest = real.as_path();
+    #[cfg(unix)]
+    let rights = std::fs::metadata(dest).ok().map(|m| m.permissions());
     if options.target.is_single_file() {
         let files = items.iter().filter(|i| !matches!(i, Item::Add(f) if f.is_dir)).count();
         if files != 1 || items.len() != 1 {
@@ -359,6 +373,12 @@ pub fn write(
     let mut paths = Vec::new();
     for (index, from) in temps.iter().enumerate() {
         let to = if options.volume.is_some() && temps.len() > 1 { volume_path(dest, index) } else { dest.to_path_buf() };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let usual = || std::fs::Permissions::from_mode(0o666 & !crate::platform::umask());
+            let _ = std::fs::set_permissions(from, rights.clone().unwrap_or_else(usual));
+        }
         if options.work_dir.is_some() {
             move_file(from, &to)?;
         } else {
@@ -383,8 +403,16 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     if crate::platform::replace_file(from, to).is_ok() {
         return Ok(());
     }
-    let near = to.with_extension("moving.tmp");
-    std::fs::copy(from, &near).at(&near)?;
+    let near = crate::platform::temp_beside(to);
+    let copied = crate::platform::create_new(&near).and_then(|mut out| {
+        // The copy gets the rights before it gets the data.
+        out.set_permissions(std::fs::metadata(from)?.permissions())?;
+        io::copy(&mut File::open(from)?, &mut out)
+    });
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&near);
+        return Err(Error::File(near, e));
+    }
     crate::platform::replace_file(&near, to).at(to)?;
     let _ = std::fs::remove_file(from);
     Ok(())

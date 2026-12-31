@@ -168,6 +168,17 @@ fn errors() {
     assert!(b.ok("?", 0).contains("Commands"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_real_backslash_in_a_linux_name_is_kept() {
+    let b = Bench::new();
+    std::fs::write(b.path("a\\b"), "odd").unwrap();
+    // TAR, since ZIP and 7z readers take `\` as a folder sign, as Windows tools write it there.
+    b.ok("a keep.tar a\\b", 0);
+    let bare = b.ok("lb keep.tar", 0);
+    assert!(bare.lines().any(|l| l == "a\\b"), "{bare}");
+}
+
 #[test]
 fn a_folder_of_its_own_is_never_the_one_above() {
     let b = Bench::new();
@@ -191,4 +202,84 @@ fn a_rar_archive_is_never_replaced_whatever_the_format() {
     // Another file under the name is not replaced without a yes.
     assert!(!b.run("a -afgz b.log a.txt").status.success());
     assert_eq!(b.read("b.log").as_deref(), Some("beta"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn self_extracting_archives_are_refused_with_a_reason() {
+    let b = Bench::new();
+    let out = b.run("a -sfx installer a.txt");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Windows only"), "{out:?}");
+    assert!(std::fs::read_dir(b.path("")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with("installer")));
+}
+
+#[cfg(unix)]
+#[test]
+fn arguments_that_are_not_utf8_are_refused_plainly() {
+    use std::os::unix::ffi::OsStrExt;
+    let b = Bench::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_rustrar"))
+        .args([std::ffi::OsStr::new("a"), std::ffi::OsStr::new("x.zip"), std::ffi::OsStr::from_bytes(b"bad\xff")])
+        .current_dir(b.path(""))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("UTF-8") && said.contains("bad\\xFF"), "{said}");
+    assert!(!b.path("x.zip").exists());
+}
+
+/// Names come from archives, and an escape code in one must not reach the terminal, also not in the
+/// question whether to replace a file.
+#[cfg(unix)]
+#[test]
+fn names_cant_drive_the_terminal_from_any_message() {
+    let b = Bench::new();
+    let name = "odd\u{1b}[2Jname.txt";
+    std::fs::write(b.path(name), "x").unwrap();
+    b.ok(&format!("a esc.tar {name}"), 0);
+    std::fs::create_dir(b.path("out")).unwrap();
+    b.ok("x esc.tar out/", 0);
+    // Again, so that it asks; with nobody to answer, it stops.
+    let again = b.run("x esc.tar out/");
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("odd?[2Jname.txt"), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+/// A plain TAR with the given names, each file holding its own name, as other programs write it.
+fn tar_with(names: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", name.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar\000");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend(h);
+        out.extend(*name);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend([0u8; 1024]);
+    out
+}
+
+/// Names in an old encoding, from a TAR made elsewhere: converting keeps every file.
+#[cfg(unix)]
+#[test]
+fn converting_keeps_names_that_are_not_utf8() {
+    let b = Bench::new();
+    std::fs::write(b.path("odd.tar"), tar_with(&[b"caf\xe9.txt", b"plain.txt", b"ordner_\xfc/brief.txt"])).unwrap();
+    b.ok("convert odd.tar odd.zip", 0);
+    let names = b.names("odd.zip");
+    assert_eq!(names.iter().filter(|n| n.ends_with(".txt")).count(), 3, "{names:?}");
 }

@@ -22,6 +22,9 @@ use crate::settings::{Favorite, Profile, SavedPassword, Settings, Subfolder, The
 use crate::shell;
 use crate::task::Found;
 
+/// Only Windows marks downloaded files, so elsewhere there is nothing to keep.
+const WEB_MARK_WINDOWS_ONLY: &str = "Only Windows marks files downloaded from the internet";
+
 pub type Action = Box<dyn FnOnce(&mut App, &egui::Context)>;
 
 pub enum Step {
@@ -289,7 +292,10 @@ impl Add {
                     dialog = dialog.set_directory(folder);
                 }
                 if let Some(chosen) = dialog.save_file() {
-                    self.archive = chosen.display().to_string();
+                    match crate::app::unreadable([&chosen]) {
+                        Some(e) => self.error = Some(e),
+                        None => self.archive = chosen.display().to_string(),
+                    }
                 }
             }
         });
@@ -390,9 +396,12 @@ impl Add {
             } else {
                 self.p.delete_after = DeleteAfter::No;
             }
-            let can_sfx = matches!(self.p.target, Target::SevenZip | Target::Zip);
+            let can_sfx = cfg!(windows) && matches!(self.p.target, Target::SevenZip | Target::Zip);
             self.sfx &= can_sfx;
-            ui.add_enabled(can_sfx, egui::Checkbox::new(&mut self.sfx, "Create self-extracting archive"));
+            let sfx = ui.add_enabled(can_sfx, egui::Checkbox::new(&mut self.sfx, "Create self-extracting archive"));
+            if !cfg!(windows) {
+                sfx.on_disabled_hover_text(rustrar_core::sfx::WINDOWS_ONLY);
+            }
             ui.add_enabled(self.p.target.supports_solid(), egui::Checkbox::new(&mut self.p.solid, "Create solid archive"));
             let mut recovery = self.p.recovery.is_some();
             ui.checkbox(&mut recovery, "Add recovery data");
@@ -407,11 +416,16 @@ impl Add {
     fn files_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Files to add ({})", self.files.len()));
+            let mut picked = Vec::new();
             if ui.button("Add files...").clicked() {
-                self.files.extend(rfd::FileDialog::new().pick_files().unwrap_or_default());
+                picked = rfd::FileDialog::new().pick_files().unwrap_or_default();
             }
             if ui.button("Add folders...").clicked() {
-                self.files.extend(rfd::FileDialog::new().pick_folders().unwrap_or_default());
+                picked = rfd::FileDialog::new().pick_folders().unwrap_or_default();
+            }
+            match crate::app::unreadable(&picked) {
+                Some(e) => self.error = Some(e),
+                None => self.files.extend(picked),
             }
         });
         let mut remove = None;
@@ -657,7 +671,10 @@ impl Dialog for Extract {
                 let mut start = PathBuf::from(&self.dest);
                 while !start.is_dir() && start.pop() {}
                 if let Some(d) = rfd::FileDialog::new().set_directory(start).pick_folder() {
-                    self.dest = d.display().to_string();
+                    match crate::app::unreadable([&d]) {
+                        Some(e) => shell::message("Extract", &e),
+                        None => self.dest = d.display().to_string(),
+                    }
                 }
             }
         });
@@ -680,7 +697,8 @@ impl Dialog for Extract {
                     ui.checkbox(&mut o.links, "Extract symbolic links");
                     ui.checkbox(&mut o.unsafe_links, "Allow links that point elsewhere")
                         .on_hover_text("Such links may lead anywhere, and other programs will follow them. RustRAR itself never writes through them");
-                    ui.checkbox(&mut o.web_mark, "Keep the \"from the internet\" mark");
+                    ui.add_enabled(cfg!(windows), egui::Checkbox::new(&mut o.web_mark, "Keep the \"from the internet\" mark"))
+                        .on_disabled_hover_text(WEB_MARK_WINDOWS_ONLY);
                 });
                 return;
             }
@@ -697,7 +715,7 @@ impl Dialog for Extract {
             });
             group(&mut c[1], "Miscellaneous", |ui| {
                 ui.checkbox(&mut o.keep_broken, "Keep broken files");
-                ui.checkbox(&mut self.show_in_explorer, "Show the files in Explorer");
+                ui.checkbox(&mut self.show_in_explorer, if cfg!(windows) { "Show the files in Explorer" } else { "Show the files in the file manager" });
             });
             group(&mut c[1], "Folder for each archive", |ui| {
                 ui.radio_value(&mut self.subfolder, Subfolder::Never, "None");
@@ -1542,9 +1560,11 @@ impl Dialog for SettingsDialog {
                         ui.radio_value(&mut s.subfolder, Subfolder::Smart, "If the files would be scattered");
                         ui.radio_value(&mut s.subfolder, Subfolder::Always, "Always");
                         ui.radio_value(&mut s.subfolder, Subfolder::Never, "Never");
-                        ui.checkbox(&mut s.web_mark, "Mark files from the internet")
-                            .on_hover_text("If the archive was downloaded, Windows warns about files from it too");
-                        ui.checkbox(&mut s.show_in_explorer, "Show the files in Explorer afterwards");
+                        ui.add_enabled(cfg!(windows), egui::Checkbox::new(&mut s.web_mark, "Mark files from the internet"))
+                            .on_hover_text("If the archive was downloaded, Windows warns about files from it too")
+                            .on_disabled_hover_text(WEB_MARK_WINDOWS_ONLY);
+                        let text = if cfg!(windows) { "Show the files in Explorer afterwards" } else { "Show the files in the file manager afterwards" };
+                        ui.checkbox(&mut s.show_in_explorer, text);
                     });
                     group(&mut c[1], "Files", |ui| {
                         ui.checkbox(&mut s.internal_viewer, "Open files with the built-in viewer");
@@ -1588,7 +1608,11 @@ impl Dialog for SettingsDialog {
                 );
             }
             SettingsTab::Passwords => {
-                ui.label("Saved passwords are tried before asking. Windows encrypts them for your account.");
+                ui.label(if cfg!(windows) {
+                    "Saved passwords are tried before asking. Windows encrypts them for your account."
+                } else {
+                    "Saved passwords are tried before asking. They can't be stored safely on this system yet."
+                });
                 let mut remove = None;
                 egui::Grid::new("passwords").num_columns(4).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
                     for (i, p) in s.passwords.iter().enumerate() {

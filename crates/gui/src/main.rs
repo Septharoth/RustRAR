@@ -58,6 +58,11 @@ fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
         }
         _ => {}
     }
+    let paths: Vec<PathBuf> = arguments.iter().skip(1).map(PathBuf::from).collect();
+    if let Some(e) = app::unreadable(paths.iter().chain(arguments.first().map(PathBuf::from).as_ref())) {
+        shell::message("RustRAR", &e);
+        return None;
+    }
     let is_command = matches!(command.as_str(), "add" | "extract" | "test") && arguments.len() > 1;
     if !is_command {
         return Some(Launch::Browse(arguments.into_iter().next().map(PathBuf::from)));
@@ -65,9 +70,11 @@ fn launch(arguments: Vec<std::ffi::OsString>) -> Option<Launch> {
     let (switches, files): (Vec<_>, Vec<_>) =
         arguments.into_iter().skip(1).partition(|a| a.to_string_lossy().starts_with("--"));
     let has = |name: &str| switches.iter().any(|s| s == name);
-    // Explorer starts the program once for each selected file.
+    // Explorer starts the program once for each selected file. File managers elsewhere pass all
+    // of them at once.
     let key = format!("{command}{}", switches.iter().map(|s| s.to_string_lossy()).collect::<String>());
-    let files = batch::gather(&key, files.into_iter().map(PathBuf::from).collect())?;
+    let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+    let files = if cfg!(windows) { batch::gather(&key, files)? } else { files };
     Some(match command.as_str() {
         "add" => Launch::Add { files, now: has("--now") },
         "test" => Launch::Test(files),
@@ -101,17 +108,51 @@ fn main() {
         centered: true,
         ..Default::default()
     };
-    let result = eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
+    let run = || eframe::run_native("RustRAR", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, settings, launch)))));
+    #[cfg(windows)]
+    let (result, stopped) = (run().map_err(|e| e.to_string()), false);
+    // Elsewhere a missing system library makes the window library stop instead of returning an error.
+    #[cfg(not(windows))]
+    let (result, stopped) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => (result.map_err(|e| e.to_string()), false),
+        Err(stop) => (Err(stopped_because(&*stop)), true),
+    };
     if let Err(e) = result {
         // A process can open its first window only once, so another one has to try.
-        if !fallback {
+        if !fallback && !stopped {
             let program = std::env::current_exe().unwrap_or_default();
             let again = std::process::Command::new(program).args(std::env::args_os().skip(1)).env(FALLBACK, "1").spawn();
             if again.is_ok() {
                 return;
             }
         }
-        shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, rustrar.exe, still works."));
+        let cli = if cfg!(windows) { "rustrar.exe" } else { "rustrar" };
+        shell::message("RustRAR", &format!("The window can't be shown: {e}\n\nThe command line, {cli}, still works."));
         std::process::exit(1);
+    }
+}
+
+/// Why the window library stopped, with the package to install when a system library is missing.
+#[cfg(not(windows))]
+fn stopped_because(stop: &(dyn std::any::Any + Send)) -> String {
+    let why = stop.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| stop.downcast_ref::<String>().cloned());
+    let why = why.unwrap_or_else(|| "it stopped unexpectedly".into());
+    if why.contains("libxkbcommon-x11") {
+        format!("{why}\n\nInstall the package libxkbcommon-x11-0 (Debian, Ubuntu, Mint) or libxkbcommon-x11 (Fedora, Arch).")
+    } else {
+        why
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod stops {
+    #[test]
+    fn a_missing_library_is_named_with_its_package() {
+        let stop = std::panic::catch_unwind(|| panic!("Library libxkbcommon-x11.so could not be loaded.")).unwrap_err();
+        let text = super::stopped_because(&*stop);
+        assert!(text.starts_with("Library libxkbcommon-x11.so could not be loaded."), "{text}");
+        assert!(text.contains("libxkbcommon-x11-0"), "{text}");
+        let stop = std::panic::catch_unwind(|| panic!("{}", 7)).unwrap_err();
+        assert_eq!(super::stopped_because(&*stop), "7");
     }
 }

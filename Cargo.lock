@@ -3494,6 +3494,7 @@ dependencies = [
 name = "rustrar-gui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui_extras",
  "egui_kittest",

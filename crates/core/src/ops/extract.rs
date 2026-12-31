@@ -75,6 +75,8 @@ pub struct ExtractOptions {
     pub case: NameCase,
     /// 0 for automatic.
     pub threads: usize,
+    /// Names that aren't UTF-8 come out byte for byte. Off, they come out in their readable form.
+    pub exact_names: bool,
 }
 
 impl Default for ExtractOptions {
@@ -94,6 +96,7 @@ impl Default for ExtractOptions {
             web_mark: true,
             case: NameCase::Keep,
             threads: 0,
+            exact_names: true,
         }
     }
 }
@@ -301,6 +304,10 @@ impl Shared<'_> {
 
     /// Where an entry goes, before checking what is already there.
     fn target(&self, entry: &Entry) -> Option<PathBuf> {
+        #[cfg(unix)]
+        if let Some(raw) = entry.raw_path.as_ref().filter(|_| self.options.exact_names) {
+            return self.raw_target(entry, raw);
+        }
         let mut path = entry.path.as_str();
         let prefix = self.options.strip_prefix.trim_matches('/');
         if !prefix.is_empty() {
@@ -324,6 +331,34 @@ impl Shared<'_> {
             NameCase::Upper => path.to_uppercase(),
         };
         Some(self.dest.join(names::safe_relative(&path)?))
+    }
+
+    /// The same for a name that isn't UTF-8, keeping its bytes.
+    #[cfg(unix)]
+    fn raw_target(&self, entry: &Entry, raw: &[u8]) -> Option<PathBuf> {
+        let mut path = raw;
+        let prefix = self.options.strip_prefix.trim_matches('/').as_bytes();
+        if !prefix.is_empty() {
+            let same = path.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+            if same && path.len() == prefix.len() && entry.is_dir {
+                return None;
+            }
+            if same && path.get(prefix.len()) == Some(&b'/') {
+                path = &path[prefix.len() + 1..];
+            }
+        }
+        if self.options.paths == Paths::None {
+            if entry.is_dir {
+                return None;
+            }
+            path = path.rsplit(|&b| b == b'/' || b == b'\\').next().unwrap_or(path);
+        }
+        let path = match self.options.case {
+            NameCase::Keep => path.to_vec(),
+            NameCase::Lower => path.to_ascii_lowercase(),
+            NameCase::Upper => path.to_ascii_uppercase(),
+        };
+        Some(self.dest.join(names::safe_relative_bytes(&path)?))
     }
 
     /// Decides what to do about an existing file. `None` to skip the entry.
@@ -471,10 +506,25 @@ impl<'a> FileSink<'a> {
             name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
             path.with_file_name(name)
         });
-        let file = create_new(temp.as_ref().unwrap_or(&path)).at(&path)?;
-        // Claims the space at once: fails early when the disk is full, and avoids fragmentation.
-        if let Some(size) = entry.size.filter(|s| *s > 1 << 20) {
-            file.set_len(size).at(&path)?;
+        // Claims the space at once: fails early when the disk is full, and avoids fragmentation. A size
+        // that can't fit is refused before anything is written, so that a false one can't fill the disk.
+        let reserve = entry.size.filter(|s| *s > 1 << 20);
+        let free = reserve.and_then(|_| platform::free_space(path.parent().unwrap_or(shared.dest)));
+        if let (Some(size), Some(free)) = (reserve, free) {
+            if size > free {
+                let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "There isn't enough free space for it");
+                return Err(Error::File(path, full));
+            }
+        }
+        let made = temp.clone().unwrap_or_else(|| path.clone());
+        let file = create_new(&made).at(&path)?;
+        if let Some(size) = reserve {
+            if let Err(e) = platform::reserve(&file, size) {
+                // Nobody else would remove what was just made, and on some disks it keeps the space it got.
+                drop(file);
+                let _ = std::fs::remove_file(&made);
+                return Err(Error::File(path, e));
+            }
         }
         self.open = Some(Open { path, temp, file: BufWriter::with_capacity(1 << 18, file), bytes: 0 });
         Ok(true)
@@ -744,7 +794,9 @@ fn make_link(
 /// the front: after a name it would climb out of wherever that name leads, maybe another link.
 fn stays_inside(place: &Path, target: &str) -> bool {
     let target = target.replace('\\', "/");
-    if target.starts_with('/') || target.contains(':') {
+    // A drive letter makes it absolute on Windows. Elsewhere `:` is just part of a name.
+    let drive = target.as_bytes().get(1) == Some(&b':') && target.as_bytes()[0].is_ascii_alphabetic();
+    if target.starts_with('/') || drive || cfg!(windows) && target.contains(':') {
         return false;
     }
     if !place.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -799,6 +851,9 @@ mod tests {
         assert!(!at("a/b/c", "x/.."));
         assert!(!at("a/b/c", "x/../y"));
         assert!(!at("a/../b", "c"));
+        assert!(!at("a/b", "c:/x") && !at("a/b", "C:x"));
+        // Legal in a Unix name.
+        assert_eq!(at("a/b", "notes:2024"), !cfg!(windows));
     }
 
     /// Unpacking made-up archives with links. Symbolic links need Developer Mode on Windows, so

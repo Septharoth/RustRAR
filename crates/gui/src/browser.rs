@@ -244,9 +244,10 @@ impl Browser {
 
     pub fn refresh(&mut self, hidden: bool) {
         self.error = None;
+        let mut left_out = 0;
         let rows = match &self.place {
             Place::Computer => Ok(crate::shell::drives()),
-            Place::Disk(p) => list_disk(p, hidden),
+            Place::Disk(p) => list_disk(p, hidden, &mut left_out),
             Place::Archive(inner) => {
                 Ok(self.archive.as_ref().map(|a| list_archive(&a.entries, inner)).unwrap_or_default())
             }
@@ -258,6 +259,9 @@ impl Browser {
                 Vec::new()
             }
         };
+        if left_out > 0 {
+            self.error = Some(format!("{left_out} names here aren't valid UTF-8, so RustRAR leaves them out"));
+        }
         if !self.filter.is_empty() {
             let filter = self.filter.to_lowercase();
             let wild = rustrar_core::mask::has_wildcard(&filter);
@@ -508,9 +512,14 @@ pub fn kind_of(name: &str) -> String {
     }
 }
 
-fn list_disk(folder: &Path, hidden: bool) -> std::io::Result<Vec<Row>> {
+/// Names that aren't UTF-8 are counted in `left_out` instead: shown, they could be taken for others.
+fn list_disk(folder: &Path, hidden: bool, left_out: &mut usize) -> std::io::Result<Vec<Row>> {
     let mut rows = Vec::new();
     for entry in std::fs::read_dir(folder)?.flatten() {
+        if entry.file_name().to_str().is_none() {
+            *left_out += 1;
+            continue;
+        }
         let Ok(own) = entry.metadata() else { continue };
         let is_link = own.is_symlink();
         let meta = if is_link { std::fs::metadata(entry.path()).unwrap_or(own) } else { own };
